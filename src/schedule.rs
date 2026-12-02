@@ -51,16 +51,22 @@ fn string_entry(key: &str, value: &str) -> String {
     )
 }
 
+/// Settings that make git and ssh fail at once instead of waiting on a prompt
+/// nobody will see.
+pub const NO_PROMPT_ENV: [(&str, &str); 4] = [
+    ("GIT_ASKPASS", "/usr/bin/false"),
+    ("GIT_TERMINAL_PROMPT", "0"),
+    ("SSH_ASKPASS", "/usr/bin/false"),
+    ("SSH_ASKPASS_REQUIRE", "force"),
+];
+
 /// Environment for the scheduled run: the installer's PATH, so the same git and
-/// credential helpers are found, plus settings that make git and ssh fail at
-/// once instead of waiting on a prompt nobody will see.
+/// credential helpers are found, plus the no-prompt settings.
 fn environment() -> Vec<(String, String)> {
-    let mut vars = vec![
-        ("GIT_ASKPASS".to_string(), "/usr/bin/false".to_string()),
-        ("GIT_TERMINAL_PROMPT".to_string(), "0".to_string()),
-        ("SSH_ASKPASS".to_string(), "/usr/bin/false".to_string()),
-        ("SSH_ASKPASS_REQUIRE".to_string(), "force".to_string()),
-    ];
+    let mut vars: Vec<(String, String)> = NO_PROMPT_ENV
+        .iter()
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect();
     if let Ok(path) = std::env::var("PATH") {
         vars.push(("PATH".to_string(), path));
     }

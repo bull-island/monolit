@@ -9,6 +9,7 @@ mod detect;
 mod feature;
 mod forge;
 mod git;
+mod hook;
 mod links;
 mod manifest;
 mod map;
@@ -57,6 +58,9 @@ enum Command {
         /// Skip regenerating the code map
         #[arg(long)]
         no_map: bool,
+        /// Commit monolit.lock and the generated map files in the top-level repo
+        #[arg(long)]
+        commit: bool,
     },
     /// Show each repo's branch and distance from upstream, without fetching
     Status,
@@ -64,6 +68,11 @@ enum Command {
     Schedule {
         #[command(subcommand)]
         command: ScheduleCommand,
+    },
+    /// Sync from a Claude Code session-start hook, so a session opens on current clones
+    Hook {
+        #[command(subcommand)]
+        command: HookCommand,
     },
     /// Regenerate the code map from the commits in monolit.lock
     Map {
@@ -109,6 +118,14 @@ enum ScheduleCommand {
     /// What the installed job runs: a sync that marks its start in the log
     #[command(hide = true)]
     Run,
+}
+
+#[derive(Subcommand)]
+enum HookCommand {
+    /// Add the session-start sync to .claude/settings.json, replacing any earlier one
+    Install,
+    /// Remove only the entry monolit added
+    Remove,
 }
 
 #[derive(Subcommand)]
@@ -172,8 +189,27 @@ fn run(command: Command) -> Result<ExitCode> {
             let name = Workspace::discover()?.add(&url, name.as_deref(), branch.as_deref())?;
             println!("added {name}; run `monolit sync` to clone it");
         }
-        Command::Sync { rebase, no_map } => {
-            return run_sync(&Workspace::discover()?, rebase, no_map);
+        Command::Sync {
+            rebase,
+            no_map,
+            commit,
+        } => {
+            let ws = Workspace::discover()?;
+            if commit {
+                sync::require_repo(&ws)?;
+            }
+            let code = run_sync(&ws, rebase, no_map)?;
+            if commit {
+                sync::commit_generated(&ws)?;
+            }
+            return Ok(code);
+        }
+        Command::Hook { command } => {
+            let ws = Workspace::discover()?;
+            match command {
+                HookCommand::Install => hook::install(&ws)?,
+                HookCommand::Remove => hook::remove(&ws)?,
+            }
         }
         Command::Schedule { command } => {
             let ws = Workspace::discover()?;

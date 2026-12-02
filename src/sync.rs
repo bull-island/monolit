@@ -41,6 +41,68 @@ pub fn sync(ws: &Workspace, rebase: bool) -> Result<bool> {
     Ok(all_ok)
 }
 
+/// What a sync generates in the top-level repo: the lock, the map (the index in
+/// CLAUDE.md and one rule file per repo), and the ignore files it keeps current.
+const GENERATED: [&str; 5] = [
+    manifest::LOCK,
+    "CLAUDE.md",
+    ".gitignore",
+    ".ignore",
+    ".claude/rules/monolit-*.md",
+];
+
+/// Fail unless the workspace root is a git repository, so `sync --commit` can
+/// say so before it spends time fetching.
+pub fn require_repo(ws: &Workspace) -> Result<()> {
+    if !git::is_repo(&ws.root) {
+        bail!(
+            "{} is not a git repository, so there is nowhere to commit; run `git init` there",
+            ws.root.display()
+        );
+    }
+    Ok(())
+}
+
+/// Commit the generated files that changed, and nothing else: whatever else is
+/// staged or modified in the top-level repo stays exactly as it was.
+pub fn commit_generated(ws: &Workspace) -> Result<()> {
+    let mut args = vec![
+        "status",
+        "--porcelain",
+        "-z",
+        "--no-renames",
+        "--untracked-files=all",
+        "--",
+    ];
+    args.extend(GENERATED);
+    let changed = git(&ws.root, &args)?;
+    // Each entry is "XY <path>"; -z leaves paths unquoted.
+    let paths: Vec<&str> = changed
+        .split('\0')
+        .filter_map(|entry| entry.get(3..))
+        .filter(|path| !path.is_empty())
+        .collect();
+    if paths.is_empty() {
+        println!("commit: the generated files are unchanged; nothing to commit");
+        return Ok(());
+    }
+
+    let message = "Update monolit.lock and the workspace map";
+    let mut add = vec!["add", "--"];
+    add.extend(&paths);
+    git(&ws.root, &add)?;
+    let mut commit = vec!["commit", "--quiet", "--message", message, "--"];
+    commit.extend(&paths);
+    git(&ws.root, &commit)?;
+    let head = git(&ws.root, &["rev-parse", "HEAD"])?;
+    println!(
+        "commit: {} {message} ({} file(s))",
+        git::short(&head),
+        paths.len()
+    );
+    Ok(())
+}
+
 /// Hold the workspace's sync lock until the returned file is dropped, so a
 /// scheduled and a manual sync cannot overlap. The operating system releases
 /// it if the process dies, so a crash never leaves the workspace locked.
