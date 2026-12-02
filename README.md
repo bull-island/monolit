@@ -51,7 +51,7 @@ existing top-level git repo is kept; otherwise one is created. Inside a clone,
 | `schedule install [--every MIN]` / `status` / `remove` | Sync on a timer in the background (macOS). |
 | `hook install [--test]` / `remove` | Sync when a Claude Code session starts; with `--test`, test after every turn. |
 | `map` | Regenerate the code map from the lock. |
-| `find <name>` | File, line and signature of matching definitions, across all repos. |
+| `find <name>` | File, line and signature of matching definitions, across all repos, including local branches and uncommitted work. |
 | `refs <name>` | Every use of a name across all repos, counted per repo. Whole-word text search of the working trees. |
 | `deps [--suggest]` | Which repos depend on which, and how far each git pin is behind. `--suggest` lists what could be tidied. |
 | `test [--dry-run] [--force] [--quiet] [repo...]` | Test the repos a local change can reach, skipping what already passed. |
@@ -181,7 +181,9 @@ Every sync writes three layers, so an agent pays only for what it needs:
 
 It is built by parsing (tree-sitter: Rust, Python, TypeScript, JavaScript, C,
 C++) from the locked commits, so it costs no model tokens and is the same for
-everyone on the same lock.
+everyone on the same lock. `find` also parses, at query time, every file that
+differs from the locked commit in a working tree: commits on a local branch,
+uncommitted edits and new files. Deleted files drop out.
 
 The repo maps can also list each repo's source files and public definitions.
 That is off by default: in the benchmark the listings cost more context than

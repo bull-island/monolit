@@ -93,6 +93,22 @@ pub fn ahead_behind(dir: &Path, upstream: &str) -> Result<(u32, u32)> {
     }
 }
 
+/// Paths whose working-tree content may differ from `commit`: tracked changes since it,
+/// committed or not, plus untracked files that are not ignored.
+pub fn changed_since(dir: &Path, commit: &str) -> Result<Vec<String>> {
+    let tracked = git(
+        dir,
+        &["diff", "--name-only", "--no-renames", "-z", commit, "--"],
+    )?;
+    let untracked = git(dir, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+    Ok(tracked
+        .split('\0')
+        .chain(untracked.split('\0'))
+        .filter(|path| !path.is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
 pub fn short(commit: &str) -> &str {
     &commit[..commit.len().min(7)]
 }

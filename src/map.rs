@@ -3,7 +3,8 @@
 //! - an index block in the top-level `CLAUDE.md`, always in an agent's context;
 //! - one path-scoped rule file per repo in `.claude/rules/`, loaded when the
 //!   agent works on files in that repo;
-//! - a symbol cache in `.monolit/`, searched by `monolit find`.
+//! - a symbol cache in `.monolit/`, searched by `monolit find`, which also
+//!   parses whatever differs in the working tree so local branches are found.
 //!
 //! Everything is derived by parsing, so generating it costs no model tokens,
 //! and symbols are cached by blob hash, so only changed files are parsed again.
@@ -148,12 +149,7 @@ fn map_repo<'a>(
             }
             _ => {
                 parsed += 1;
-                let source = tree.read_blob(&blob)?;
-                let symbols = if source.len() > MAX_SOURCE_BYTES {
-                    Vec::new()
-                } else {
-                    symbols::extract(&path, &source)
-                };
+                let symbols = parse(&path, &tree.read_blob(&blob)?);
                 CachedFile { blob, symbols }
             }
         };
@@ -172,6 +168,38 @@ fn map_repo<'a>(
         parsed,
         reused,
     })
+}
+
+fn parse(path: &str, source: &[u8]) -> Vec<Symbol> {
+    if source.len() > MAX_SOURCE_BYTES {
+        return Vec::new();
+    }
+    symbols::extract(path, source)
+}
+
+/// Replace the locked commit's entries with the working tree's for every file that differs.
+fn overlay_working_tree(dir: &Path, commit: &str, cache: &mut Cache) -> Result<()> {
+    for path in git::changed_since(dir, commit)? {
+        if !symbols::supported(&path) {
+            continue;
+        }
+        match fs::read(dir.join(&path)) {
+            Ok(source) => {
+                let symbols = parse(&path, &source);
+                cache.files.insert(
+                    path,
+                    CachedFile {
+                        blob: String::new(),
+                        symbols,
+                    },
+                );
+            }
+            Err(_) => {
+                cache.files.remove(&path);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn cache_dir(ws: &Workspace) -> PathBuf {
@@ -236,7 +264,7 @@ fn render_rule(name: &str, repo: &MappedRepo, connections: &[String], with_layou
         facts.push(format!("- Read first: {}", docs.join(", ")));
     }
     facts.push(format!(
-        "- Mapped at upstream commit `{}`; work on a local branch since then is not reflected.",
+        "- Mapped at upstream commit `{}`; work on a local branch since then is not reflected here, but `monolit find` sees it.",
         git::short(&entry.commit)
     ));
     facts.push(
@@ -596,13 +624,19 @@ fn write_index(root: &Path, rows: &[String], connections: &[String], layout: boo
 
 // ---- Lookup ----
 
-/// Print every definition whose name contains `query`, exact matches first.
+/// Print every definition whose name contains `query`, exact matches first,
+/// as the working trees have it now.
 pub fn find(ws: &Workspace, query: &str) -> Result<()> {
     let needle = query.to_lowercase();
+    let lock = ws.lock()?;
     let mut indexed_files = 0;
     let mut hits = Vec::new();
     for name in ws.manifest.repos.keys() {
-        let cache = load_cache(ws, name);
+        let mut cache = load_cache(ws, name);
+        let dir = ws.root.join(name);
+        if let Some(entry) = lock.repos.get(name).filter(|_| git::is_repo(&dir)) {
+            overlay_working_tree(&dir, &entry.commit, &mut cache)?;
+        }
         indexed_files += cache.files.len();
         for (path, file) in &cache.files {
             for symbol in &file.symbols {

@@ -806,6 +806,41 @@ fn find_searches_every_repo_and_puts_exact_matches_first() {
     assert!(monolit(&fixture.ws, &["find", "nosuchthing"]).contains("no definition matching"));
 }
 
+#[test]
+fn find_sees_local_branches_edits_and_new_files() {
+    let fixture = Fixture::synced();
+    fixture.start_feature(
+        "frontend",
+        "src/extra.ts",
+        "export function extra(): void {}\n",
+    );
+    fs::write(
+        fixture.clone_dir("frontend").join("src/scratch.ts"),
+        "export function scratchpad(): void {}\n",
+    )
+    .unwrap();
+    let routes = fixture.clone_dir("backend").join("src/routes.rs");
+    let edited = format!(
+        "{}\npub fn draft_route() {{}}\n",
+        fs::read_to_string(&routes).unwrap()
+    );
+    fs::write(&routes, edited).unwrap();
+    fs::remove_file(
+        fixture
+            .clone_dir("py-client")
+            .join("src/py_client/models.py"),
+    )
+    .unwrap();
+
+    assert_eq!(
+        monolit(&fixture.ws, &["find", "extra"]),
+        "frontend/src/extra.ts:1: function extra(): void\n"
+    );
+    assert!(monolit(&fixture.ws, &["find", "scratchpad"]).contains("frontend/src/scratch.ts:1:"));
+    assert!(monolit(&fixture.ws, &["find", "draft_route"]).contains("backend/src/routes.rs:"));
+    assert!(!monolit(&fixture.ws, &["find", "item"]).contains("py-client/src/py_client/models.py"));
+}
+
 // ---- features ----
 
 const BRIEF: &str = "# Orders v2\n\n## Summary\n\nAdds an orders endpoint and shows it in the UI.\n\n## backend\n\nNew `GET /orders` route.\n\n## Notes\n\nprivate notes\n";

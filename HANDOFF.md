@@ -97,7 +97,58 @@ Either works:
 For each: what was run, what was expected, what happened, described without
 anything private.
 
-- (none yet)
+- **Trial setup.** Run on a sandbox mirror of the real workspace: ten clones
+  (`git clone --local`, origin reset to the real remote, uncommitted work
+  copied over), not in place. In place, `init` would `git init` the top-level
+  folder, which is not a repo and is an IntelliJ project root; that was not
+  tried, so item 1 (IntelliJ state) is untested. Worth a flag or a prompt
+  before `init` creates a top-level repo.
+- **`init`, `sync`, `status`: worked.** 10 repos adopted, sync in 12 s over
+  SSH, 7,800 files parsed. Five clean clones were 6 to 57 commits behind, so
+  stale clones are a real problem here. Clones on feature branches with work in
+  progress were reported and left alone, as documented.
+- **`deps`: right but incomplete.** It found the three real package edges (two
+  Python, two npm, all from one SDK repo). It missed the edge that matters
+  most day to day: a Python API repo whose generated OpenAPI spec is vendored
+  into a TypeScript frontend repo. Declaring it as an `[[artifacts]]` entry
+  (`path = ...`) fixed that, and `artifact check` reported the copy in step.
+  No frontend imports an npm package published by a sibling other than the SDK,
+  and that one is by released version, so JavaScript linking would not help
+  this workspace yet.
+- **`deps --suggest`: mostly noise.** One useful line (the SDK required at two
+  different versions by two frontends). Then 54 "outside packages at
+  different major versions" lines, all framework packages differing between
+  two frontends that share no code and upgrade independently. Suggest
+  limiting that section to outside packages that both sides also share with a
+  common sibling, or dropping it.
+- **The map: index useful, `find` not for current work.** Stack and
+  description were right for 8 of 10 repos (an infrastructure repo of mostly
+  Terraform was labelled Python; a GitOps repo "unknown"). Detected test
+  commands were wrong for both active repos: the Python repo needs a task
+  runner target with environment variables (`uv run pytest` from the repo
+  root does not run its suite), and the frontend's `npm run test` runs every
+  project. Per-repo `test =` overrides fixed both. `find` is built from the
+  locked upstream commit, so on a feature branch every class added on the
+  branch was "no definition matching", while `refs` (working tree) found them.
+  The owner works almost entirely on such branches, so `find` should index the
+  working tree, or fall back to it.
+- **Generated block contradicts the hand-written top of `CLAUDE.md`.** The
+  existing text says the folder is not a repo; the block says "the top-level
+  repository tracks only the workspace files".
+- **`test`: worked well, once configured.** Selection was right (changed
+  repos, plus the frontend via the artifact edge). Full run 97 s; an unchanged
+  rerun 1 s from the fingerprint cache. A deliberately failing test was
+  reported as FAILED with exit non-zero. Two rough edges: (a) any change in
+  the producer reruns the consumer's tests even when the vendored artifact did
+  not change; fingerprinting the artifact copy instead of the whole producer
+  would avoid that; (b) `--quiet` prints the last 40 lines, and with a
+  verbose pytest config those were 38 PASSED lines and the 2 that mattered.
+  Plain `test` (not via the hook) reruns a failure that has not changed;
+  fine, but `--dry-run` could say which repos the cache will skip.
+- **`schedule`: worked unattended.** Installed, ran at load under launchd,
+  fetched all ten SSH remotes without a prompt, logged, removed cleanly.
+- **Not tried:** the session-start and after-turn hooks (need a live session
+  in the workspace), `feature`, Rust linking, and anything in place.
 
 ## Decisions already made
 
