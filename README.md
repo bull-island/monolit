@@ -67,6 +67,7 @@ existing top-level git repo is kept; otherwise one is created. Inside a clone,
   another branch is only reported as behind.
 - `--rebase` rebases a branch that is behind. Conflicts are rolled back, and a
   checkout with uncommitted changes is never rebased.
+- Up to eight repos are fetched at once.
 - One unreachable repo does not stop the others; the command exits non-zero.
 - Two syncs never overlap in a workspace: the second fails at once.
 - `--commit` commits the generated top-level files and nothing else. Note that

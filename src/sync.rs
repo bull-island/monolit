@@ -9,6 +9,9 @@ use crate::git::{self, git, git_ok};
 use crate::links;
 use crate::manifest::{self, LockEntry, RepoSpec, Workspace};
 
+/// How many repos are cloned or fetched at the same time.
+const MAX_PARALLEL_REPOS: usize = 8;
+
 /// Clone or fetch every repo and record the upstream commits in the lock.
 /// One repo failing does not stop the others; returns whether all succeeded.
 pub fn sync(ws: &Workspace, rebase: bool) -> Result<bool> {
@@ -22,10 +25,27 @@ pub fn sync(ws: &Workspace, rebase: bool) -> Result<bool> {
     lock.repos
         .retain(|name, _| ws.manifest.repos.contains_key(name));
 
+    // Repos do not affect one another, and the time goes on the network, so
+    // several are synced at once.
+    let repos: Vec<(&String, &RepoSpec)> = ws.manifest.repos.iter().collect();
+    let mut outcomes = Vec::new();
+    for batch in repos.chunks(MAX_PARALLEL_REPOS) {
+        outcomes.extend(std::thread::scope(|scope| {
+            let running: Vec<_> = batch
+                .iter()
+                .map(|(name, spec)| scope.spawn(|| sync_repo(&ws.root, name, spec, rebase)))
+                .collect();
+            running
+                .into_iter()
+                .map(|thread| thread.join().unwrap_or_else(|_| bail!("the sync crashed")))
+                .collect::<Vec<_>>()
+        }));
+    }
+
     let mut rows = Vec::new();
     let mut all_ok = true;
-    for (name, spec) in &ws.manifest.repos {
-        match sync_repo(&ws.root, name, spec, rebase) {
+    for ((name, _), outcome) in repos.into_iter().zip(outcomes) {
+        match outcome {
             Ok((entry, summary)) => {
                 rows.push([name.clone(), git::short(&entry.commit).to_string(), summary]);
                 lock.repos.insert(name.clone(), entry);
