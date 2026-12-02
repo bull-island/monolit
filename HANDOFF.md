@@ -1,0 +1,105 @@
+# Handoff: first trial on a real workspace
+
+Written 2026-12-02 on the development laptop, for a Claude Code session on the
+laptop that holds the real repos. Read `CLAUDE.md` and `README.md` first.
+
+## This repo is public
+
+Do not put anything from the work repos into this repository: no repo names,
+URLs, code, file paths, package names or command output. That applies to
+commits, test fixtures, this file and any findings file. Describe a problem in
+general terms ("a Python repo with a `src/` layout and two packages") and
+reproduce it with the fixtures in `fixtures/repos/`.
+
+## Where things stand
+
+Everything in the README is built, and `cargo test` passes (44 unit and 48
+end-to-end tests). All of it has only ever run against the four small fixture
+repos. Nothing has been tried on a real workspace, so expect rough edges.
+
+Never exercised for real:
+
+- **The after-turn test hook** (`monolit hook install --test`). Its command
+  was run through a shell in tests, never by a live Claude Code session.
+- **The session-start hook** (`monolit hook install`). Same.
+- **Failing instead of waiting on a credential prompt**, in the scheduled sync
+  and the hooks. The fixtures use local `file://` remotes that never prompt.
+- **Parallel sync** against a network remote.
+- **Python linking in `monolit test`** on a real package. It puts the
+  producer's source directory on `PYTHONPATH`, which covers pure-Python code
+  only.
+- **The code map** on large repos (the fixtures are a few files each).
+
+## The trial
+
+The work folder already holds the clones, inside a top-level folder opened in
+IntelliJ. monolit adopts that in place; nothing needs setting up from scratch.
+
+```sh
+cargo install --git https://github.com/bull-island/monolit   # needs Rust: https://rustup.rs
+cd <the folder that holds the clones>
+monolit init
+monolit sync
+monolit status
+monolit deps
+monolit deps --suggest
+```
+
+Before `sync`, know what it does: it fetches every clone, and fast-forwards a
+clone only when it is clean and on its tracked branch. Clones with work in
+progress are reported and left alone. `init` and `sync` write only top-level
+files, and add the clone directories to the top-level `.gitignore`.
+
+Then, in rough order of interest:
+
+1. **Does IntelliJ still show each repo's git state as before?** This must
+   not change.
+2. **`monolit deps`**: is the graph right? Does any frontend import a package
+   published by a sibling repo? That decides whether JavaScript linking (top
+   of the roadmap) is worth building.
+3. **`monolit deps --suggest`**: useful, or too noisy?
+4. **The map**: open the generated top-level `CLAUDE.md` and one
+   `.claude/rules/monolit-<repo>.md`. Are the stack, description, build and
+   test commands right for each repo? Try `monolit find <name>` and
+   `monolit refs <name>` on names you know.
+5. **`monolit test --dry-run`** after a small edit: are the right repos
+   selected, with the right test commands? Then run it. Set `test = "..."`
+   per repo in `monolit.toml` where the detected command is wrong.
+6. **`monolit schedule install`**, then `monolit schedule status` after a
+   run: did the fetches work unattended?
+7. **`monolit hook install --test`**, then a Claude Code session that makes a
+   failing change: does the failure come back to Claude, once?
+
+To back out: `monolit schedule remove`, `monolit hook remove`, then delete
+`monolit.toml`, `monolit.lock`, `.monolit/`, `.ignore`, `.claude/rules/monolit-*.md`
+and the generated block in the top-level `CLAUDE.md`. The clones are untouched.
+
+## Reporting back
+
+Either works:
+
+- **Fix it there.** Clone this repo on the work laptop, fix, run `cargo test`
+  and `cargo clippy --all-targets -- -D warnings`, and push. Pushing needs a
+  login for the `bull-island` GitHub account on that laptop.
+- **Send findings back.** Fill in the section below (in a clone of this repo,
+  or as a plain file carried over), keeping to the rule at the top.
+
+### Findings
+
+For each: what was run, what was expected, what happened, described without
+anything private.
+
+- (none yet)
+
+## Decisions already made
+
+- **Test selection is by input fingerprint**, as build systems do it: a repo
+  is rerun when its content, its upstream repos' content or its test command
+  changes. pytest-testmon and similar runners are optional per-repo `test`
+  commands, not the foundation.
+- **Nothing is ever added to or changed inside a managed repo.** No history
+  rewriting or importing. Colleagues must not have to change anything.
+- **JavaScript and TypeScript linking is deferred** until `monolit deps` on
+  the real repos shows it is needed.
+- **Offered and not chosen:** running any command across repos, and caching
+  lint and build the way tests are cached.
