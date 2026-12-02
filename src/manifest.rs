@@ -31,6 +31,17 @@ pub struct Manifest {
     pub repos: BTreeMap<String, RepoSpec>,
     #[serde(default)]
     pub artifacts: Vec<ArtifactSpec>,
+    #[serde(default)]
+    pub map: MapSpec,
+}
+
+/// Choices about the generated code map.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MapSpec {
+    /// List each repo's source files and public definitions in its rule file.
+    #[serde(default)]
+    pub layout: bool,
 }
 
 /// A generated file that one repo produces and others keep copies of, such as

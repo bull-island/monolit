@@ -61,9 +61,11 @@ struct MappedRepo<'a> {
 }
 
 /// Regenerate the index, the per-repo rule files and the symbol cache.
-/// Without `layout`, the rule files keep each repo's facts and connections but
-/// leave out the listing of its files and definitions.
-pub fn map(ws: &Workspace, layout: bool) -> Result<()> {
+/// The rule files hold each repo's facts and connections; the listing of its
+/// files and definitions is added only when the manifest asks for it, because
+/// text that sits in an agent's context every turn costs more than it saves.
+pub fn map(ws: &Workspace) -> Result<()> {
+    let layout = ws.manifest.map.layout;
     let lock = ws.lock()?;
     let rules_dir = ws.root.join(".claude").join("rules");
     fs::create_dir_all(&rules_dir).context("cannot create .claude/rules")?;

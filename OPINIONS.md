@@ -53,8 +53,9 @@ total. Change relative to a plain folder of clones:
 | Tool calls | -24% | -26% | -18% | -27% |
 | Time | -14% | -5% | -8% | -10% |
 
-Every answer was correct in every condition. The lean map is `monolit map
---no-layout`: the index and connections without the per-repo file listings.
+Every answer was correct in every condition. The lean map is the index and
+connections without the per-repo file listings; the full map adds them
+(`[map] layout = true` in `monolit.toml`).
 
 What this supports:
 
@@ -73,8 +74,7 @@ help. Both models scored 100% unaided, so these questions cannot show a gain in
 correctness. Cost differences of a few percent are within the noise of five
 repeats.
 
-A reasonable next step is to make the lean map the default. That has not been
-done; `sync` still writes the full map.
+On this evidence the lean map was made the default the same day.
 
 ## What already exists
 

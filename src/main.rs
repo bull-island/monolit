@@ -78,11 +78,7 @@ enum Command {
         command: HookCommand,
     },
     /// Regenerate the code map from the commits in monolit.lock
-    Map {
-        /// Leave the listing of files and definitions out of the per-repo maps
-        #[arg(long)]
-        no_layout: bool,
-    },
+    Map,
     /// Find definitions by name across every repo
     Find {
         /// Case-insensitive substring of the definition's name
@@ -258,7 +254,7 @@ fn run(command: Command) -> Result<ExitCode> {
             }
         }
         Command::Status => sync::status(&Workspace::discover()?)?,
-        Command::Map { no_layout } => map::map(&Workspace::discover()?, !no_layout)?,
+        Command::Map => map::map(&Workspace::discover()?)?,
         Command::Find { query } => map::find(&Workspace::discover()?, &query)?,
         Command::Refs { name } => refs::refs(&Workspace::discover()?, &name)?,
         Command::Feature { command } => run_feature(&Workspace::discover()?, command)?,
@@ -299,7 +295,7 @@ fn run(command: Command) -> Result<ExitCode> {
 fn run_sync(ws: &Workspace, rebase: bool, no_map: bool) -> Result<ExitCode> {
     let all_synced = sync::sync(ws, rebase)?;
     if !no_map {
-        map::map(ws, true)?;
+        map::map(ws)?;
     }
     Ok(if all_synced {
         ExitCode::SUCCESS

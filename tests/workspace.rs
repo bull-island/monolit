@@ -635,6 +635,12 @@ fn schedule_installs_reports_and_removes_a_launchd_agent() {
 
 // ---- map and find ----
 
+/// Ask for the per-repo listing of files and definitions, which is off by default.
+fn map_with_layout(fixture: &Fixture) -> String {
+    append(&fixture.ws.join("monolit.toml"), "\n[map]\nlayout = true\n");
+    monolit(&fixture.ws, &["map"])
+}
+
 #[test]
 fn map_writes_the_index_and_a_path_scoped_rule_per_repo() {
     let fixture = Fixture::synced();
@@ -654,6 +660,12 @@ fn map_writes_the_index_and_a_path_scoped_rule_per_repo() {
         backend.starts_with("---\npaths:\n  - \"backend/**\"\n---\n"),
         "{backend}"
     );
+    assert!(
+        !backend.contains("routes.rs"),
+        "files are listed only on request:\n{backend}"
+    );
+    map_with_layout(&fixture);
+    let backend = fixture.read(".claude/rules/monolit-backend.md");
     assert!(
         backend.contains("  - `routes.rs`: Route, routes, health, list_items"),
         "{backend}"
@@ -688,7 +700,7 @@ fn map_writes_the_index_and_a_path_scoped_rule_per_repo() {
 #[test]
 fn map_only_reparses_files_whose_content_changed() {
     let fixture = Fixture::synced();
-    let output = monolit(&fixture.ws, &["map"]);
+    let output = map_with_layout(&fixture);
     assert!(output.contains("0 files parsed, 17 unchanged"), "{output}");
 
     let source = "pub fn validate_sku(sku: &str) -> bool {\n    !sku.is_empty()\n}\n";
@@ -1468,7 +1480,7 @@ fn deps_shows_the_git_pin_and_how_far_it_has_fallen_behind() {
 fn the_map_says_how_the_repos_connect() {
     let fixture = Fixture::synced();
     fixture.declare_artifact("command = \"cat README.md\"");
-    monolit(&fixture.ws, &["map"]);
+    map_with_layout(&fixture);
     let pinned = git(
         &fixture.clone_dir("shared-lib"),
         &["rev-parse", "--short=7", "HEAD"],

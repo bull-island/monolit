@@ -176,12 +176,21 @@ Every sync writes three layers, so an agent pays only for what it needs:
 1. **Index** in the top-level `CLAUDE.md`: one row per repo. Always in
    context. Text outside the generated block is left alone.
 2. **Repo maps** in `.claude/rules/monolit-<repo>.md`, loaded only when the
-   agent works in that repo: source files and their public definitions.
+   agent works in that repo: its stack, commands and connections.
 3. **Symbol index** in `.monolit/cache/`, queried with `monolit find`.
 
 It is built by parsing (tree-sitter: Rust, Python, TypeScript, JavaScript, C,
 C++) from the locked commits, so it costs no model tokens and is the same for
 everyone on the same lock.
+
+The repo maps can also list each repo's source files and public definitions.
+That is off by default: in the benchmark the listings cost more context than
+they saved in searching. To turn it on:
+
+```toml
+[map]
+layout = true
+```
 
 Detected stack, description and commands can be overridden per repo:
 
