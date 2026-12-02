@@ -23,12 +23,13 @@ Worth trying. Not yet proven. The first trial on a real workspace
 
 ## Why to stay sceptical
 
-- **The evidence is thin.** The one measurement is the code map reading
-  11-14% fewer tokens and taking about 20% fewer turns, on Haiku only, against
-  a stand-in workspace of public Rust repos. That is modest. Other models were
-  not re-measured after the search fix.
-- **Nothing has run on real repos.** Every test uses four fixture repos of a
-  few files each.
+- **The map does not save tokens or money, as measured.** See "What was
+  measured" below. It saves turns and time. An earlier reading of 11-14% fewer
+  tokens on Haiku did not reproduce.
+- **Nothing has run on the owner's real repos.** The tests use four fixture
+  repos of a few files each. One trial ran on ten public Python, TypeScript and
+  Rust repos (about 5,800 files): sync, the dependency graph, test selection and
+  Python linking worked, and it exposed three rough edges that were then fixed.
 - **It grew fast.** Most commands were added in one day. Several were built
   on a guess, not on an observed need:
   - `refs` overlaps with a plain search.
@@ -37,6 +38,43 @@ Worth trying. Not yet proven. The first trial on a real workspace
     to run things in the background; a workspace probably wants one or two.
 - **One maintainer.** It is a Rust tool of several thousand lines that only
   its owner uses.
+
+## What was measured
+
+2026-12-02, `bench/run.py`, five read-only questions over ten public Rust repos
+(`bench/tasks-tokio-stack.toml`), five repeats each, 150 sessions, $3.00 in
+total. Change relative to a plain folder of clones:
+
+| | Haiku, full map | Haiku, lean map | Sonnet, full map | Sonnet, lean map |
+|---|---|---|---|---|
+| Tokens read | +4% | +9% | +12% | +9% |
+| Cost | -1% | -5% | +17% | -4% |
+| Turns | -21% | -23% | -14% | -22% |
+| Tool calls | -24% | -26% | -18% | -27% |
+| Time | -14% | -5% | -8% | -10% |
+
+Every answer was correct in every condition. The lean map is `monolit map
+--no-layout`: the index and connections without the per-repo file listings.
+
+What this supports:
+
+- The map cuts searching: about a quarter fewer tool calls and a fifth fewer
+  turns.
+- It does not cut tokens. Its text sits in context on every turn, and on short
+  questions that outweighs the searches saved.
+- The per-repo file listings cost more than they return here. On Sonnet the
+  full map cost 17% more than no map; the lean map cost 4% less.
+- "Cheaper models benefit more" is not supported: the differences between
+  Haiku and Sonnet are small and not in a consistent direction.
+
+What it does not show: anything about harder tasks, edits, cross-repo
+features, larger or non-Rust workspaces, or tasks a model gets wrong without
+help. Both models scored 100% unaided, so these questions cannot show a gain in
+correctness. Cost differences of a few percent are within the noise of five
+repeats.
+
+A reasonable next step is to make the lean map the default. That has not been
+done; `sync` still writes the full map.
 
 ## What already exists
 

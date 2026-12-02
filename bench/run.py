@@ -37,6 +37,7 @@ ALLOWED_TOOLS = [
     "Grep",
     "Glob",
     "Bash(monolit find:*)",
+    "Bash(monolit refs:*)",
     "Bash(monolit deps:*)",
     "Bash(monolit status:*)",
     "Bash(ls:*)",
