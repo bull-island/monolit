@@ -43,9 +43,10 @@ monolit sync                      # clone, record commits in monolit.lock, gener
 |---|---|
 | `monolit init` | Create `monolit.toml` here, adopting any clones already in the directory. |
 | `monolit add <url> [--name N] [--branch B]` | Register a repo and git-ignore its directory. |
-| `monolit sync [--rebase] [--no-map]` | Clone or fetch every repo, fast-forward what is safe, write `monolit.lock`, refresh the map. |
+| `monolit sync [--rebase] [--no-map] [--commit]` | Clone or fetch every repo, fast-forward what is safe, write `monolit.lock`, refresh the map; `--commit` commits the generated files. |
 | `monolit status` | Each repo's branch, distance from upstream and uncommitted changes, without fetching. |
 | `monolit schedule install [--every MINUTES]` / `status` / `remove` | Run `monolit sync` on a timer in the background (macOS). |
+| `monolit hook install` / `remove` | Sync in the background whenever a Claude Code session starts in this workspace. |
 | `monolit map` | Regenerate the code map from the commits in `monolit.lock`. |
 | `monolit find <name>` | File, line and signature of every definition matching a name, across all repos. |
 | `monolit feature start <name> <repo>...` | Create the feature's branch in those repos and a brief at `features/<name>.md`. |
@@ -69,6 +70,12 @@ monolit sync                      # clone, record commits in monolit.lock, gener
   that repo keeps its last locked commit.
 - Two syncs never overlap in one workspace: the second fails at once rather
   than wait.
+- `--commit` then commits what sync generated in the top-level repo
+  (`monolit.lock`, the map in `CLAUDE.md` and `.claude/rules/monolit-*.md`,
+  `.gitignore` and `.ignore`) and nothing else: other staged or modified files
+  stay as they were. It says so and commits nothing when those files did not
+  change, and fails before fetching if the workspace root is not a git
+  repository. It is opt-in; plain `sync` and the scheduled run never commit.
 
 ### Keeping clones current without thinking about it
 
@@ -90,6 +97,21 @@ wait on a credential prompt, so a repo whose credentials are not available
 unattended shows as `FAILED` in the log. It runs the `monolit` binary that
 installed it; reinstall the schedule if that binary moves. Other platforms are
 not supported yet.
+
+### Syncing when a Claude Code session starts
+
+```sh
+monolit hook install   # add the hook to .claude/settings.json
+monolit hook remove    # take out only that entry
+```
+
+The hook is a `SessionStart` hook for new and resumed sessions, marked
+`async` so the session does not wait for the network. It runs the same safe
+sync as `schedule run`, with git and ssh set to fail rather than wait on a
+credential prompt, and appends its output to `.monolit/sync.log` so nothing is
+added to the model's context. Other settings and hooks in the file are kept,
+installing twice leaves one entry, and it runs the `monolit` binary that
+installed it.
 
 ## Features: one change across several repos
 
@@ -279,5 +301,4 @@ Later:
 - Moving a git pin once the producer's pull request has merged.
 - Being told when a pull request merges, rather than asking with
   `feature status`.
-- Committing `monolit.lock` as part of a sync.
-- Scheduled sync on Linux, and a Claude Code session-start hook that syncs.
+- Scheduled sync on Linux.

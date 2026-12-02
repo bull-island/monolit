@@ -1637,3 +1637,193 @@ fn clones_stay_out_of_git_but_visible_to_search_tools() {
         "repairing adds nothing twice"
     );
 }
+
+// ---- sync --commit and the session-start hook ----
+
+#[test]
+fn sync_commit_commits_only_the_generated_files() {
+    let fixture = Fixture::synced();
+    fs::write(fixture.ws.join("notes.txt"), "mine\n").unwrap();
+    git(&fixture.ws, &["add", "notes.txt"]);
+    fs::write(fixture.ws.join("scratch.txt"), "also mine\n").unwrap();
+
+    let output = monolit(&fixture.ws, &["sync", "--commit"]);
+    let last = output.lines().last().unwrap();
+    assert!(
+        last.starts_with("commit: ")
+            && last.ends_with(" Update monolit.lock and the workspace map (8 file(s))"),
+        "{output}"
+    );
+
+    let files = git(&fixture.ws, &["show", "--name-only", "--format=", "HEAD"]);
+    assert_eq!(
+        files.lines().collect::<Vec<_>>(),
+        [
+            ".claude/rules/monolit-backend.md",
+            ".claude/rules/monolit-frontend.md",
+            ".claude/rules/monolit-py-client.md",
+            ".claude/rules/monolit-shared-lib.md",
+            ".gitignore",
+            ".ignore",
+            "CLAUDE.md",
+            "monolit.lock",
+        ]
+    );
+    // What was staged or left untracked before stays exactly so.
+    assert_eq!(
+        git(&fixture.ws, &["status", "--porcelain"]),
+        "A  notes.txt\n?? monolit.toml\n?? scratch.txt"
+    );
+
+    // Nothing changed, so there is nothing to commit.
+    let again = monolit(&fixture.ws, &["sync", "--commit"]);
+    assert_eq!(
+        again.lines().last().unwrap(),
+        "commit: the generated files are unchanged; nothing to commit"
+    );
+    assert_eq!(git(&fixture.ws, &["rev-list", "--count", "HEAD"]), "1");
+
+    // A plain sync never commits.
+    fixture.push_upstream("backend", "NOTES.md", "new\n");
+    monolit(&fixture.ws, &["sync"]);
+    assert_eq!(git(&fixture.ws, &["rev-list", "--count", "HEAD"]), "1");
+    assert!(git(&fixture.ws, &["status", "--porcelain"]).contains(" M monolit.lock"));
+    monolit(&fixture.ws, &["sync", "--commit"]);
+    assert_eq!(git(&fixture.ws, &["rev-list", "--count", "HEAD"]), "2");
+    assert_eq!(
+        git(&fixture.ws, &["show", "--name-only", "--format=", "HEAD"]),
+        ".claude/rules/monolit-backend.md\nmonolit.lock"
+    );
+}
+
+#[test]
+fn sync_commit_needs_a_git_repository_at_the_workspace_root() {
+    let fixture = Fixture::synced();
+    fs::remove_dir_all(fixture.ws.join(".git")).unwrap();
+    let output = monolit_output(&fixture.ws, &["sync", "--commit"]);
+    assert!(!output.status.success());
+    assert!(
+        stderr_of(&output).contains("is not a git repository, so there is nowhere to commit"),
+        "{}",
+        stderr_of(&output)
+    );
+    // It fails before fetching anything.
+    assert!(output.stdout.is_empty());
+}
+
+fn hook_settings(fixture: &Fixture) -> Value {
+    serde_json::from_str(&fixture.read(".claude/settings.json")).unwrap()
+}
+
+fn is_monolit_hook(handler: &Value) -> bool {
+    handler["command"]
+        .as_str()
+        .is_some_and(|command| command.contains("schedule run"))
+}
+
+#[test]
+fn hook_install_adds_an_async_session_start_sync_and_remove_takes_it_out() {
+    let fixture = Fixture::synced();
+    let output = monolit(&fixture.ws, &["hook", "install"]);
+    assert!(
+        output.starts_with("installed a session-start sync in "),
+        "{output}"
+    );
+
+    let settings = hook_settings(&fixture);
+    let groups = settings["hooks"]["SessionStart"].as_array().unwrap();
+    assert_eq!(groups.len(), 1, "{settings}");
+    assert_eq!(groups[0]["matcher"], "startup|resume");
+    let handlers = groups[0]["hooks"].as_array().unwrap();
+    assert_eq!(handlers.len(), 1);
+    assert_eq!(handlers[0]["type"], "command");
+    assert_eq!(handlers[0]["async"], true);
+    let command = handlers[0]["command"].as_str().unwrap();
+    let ws = fixture.ws.display();
+    assert!(
+        command.starts_with(&format!("cd '{ws}' && mkdir -p .monolit && GIT_ASKPASS=")),
+        "{command}"
+    );
+    assert!(command.contains("GIT_TERMINAL_PROMPT=0"), "{command}");
+    assert!(
+        command.ends_with(" schedule run >> .monolit/sync.log 2>&1"),
+        "{command}"
+    );
+
+    // The command works from anywhere and writes to the log, not to stdout.
+    let elsewhere = tempfile::tempdir().unwrap();
+    let ran = run(Command::new("sh")
+        .args(["-c", command])
+        .current_dir(elsewhere.path()));
+    assert!(ran.status.success());
+    assert!(ran.stdout.is_empty() && ran.stderr.is_empty());
+    assert!(fixture.read(".monolit/sync.log").contains("== sync at "));
+
+    // Installing again replaces the entry rather than adding a second.
+    monolit(&fixture.ws, &["hook", "install"]);
+    assert_eq!(hook_settings(&fixture), settings);
+
+    let removed = monolit(&fixture.ws, &["hook", "remove"]);
+    assert!(
+        removed.starts_with("removed the session-start sync from "),
+        "{removed}"
+    );
+    assert_eq!(hook_settings(&fixture), json!({}));
+    assert_eq!(
+        monolit(&fixture.ws, &["hook", "remove"]),
+        "no session-start sync for this workspace\n"
+    );
+}
+
+#[test]
+fn hook_install_and_remove_leave_everything_else_in_settings_alone() {
+    let fixture = Fixture::synced();
+    let original = json!({
+        "permissions": { "allow": ["Bash(cargo test:*)"] },
+        "hooks": {
+            "PreToolUse": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "check.sh" }] }],
+            "SessionStart": [
+                { "matcher": "startup", "hooks": [{ "type": "command", "command": "echo hello" }] },
+                { "hooks": [] }
+            ]
+        },
+        "somethingNew": { "nested": [1, 2, 3] }
+    });
+    fs::create_dir_all(fixture.ws.join(".claude")).unwrap();
+    fs::write(
+        fixture.ws.join(".claude/settings.json"),
+        original.to_string(),
+    )
+    .unwrap();
+
+    monolit(&fixture.ws, &["hook", "install"]);
+    let settings = hook_settings(&fixture);
+    assert_eq!(settings["permissions"], original["permissions"]);
+    assert_eq!(settings["somethingNew"], original["somethingNew"]);
+    assert_eq!(
+        settings["hooks"]["PreToolUse"],
+        original["hooks"]["PreToolUse"]
+    );
+    let groups = settings["hooks"]["SessionStart"].as_array().unwrap();
+    assert_eq!(groups.len(), 3, "{settings}");
+    assert_eq!(json!(groups[..2]), original["hooks"]["SessionStart"]);
+    assert!(is_monolit_hook(&groups[2]["hooks"][0]));
+
+    monolit(&fixture.ws, &["hook", "remove"]);
+    assert_eq!(hook_settings(&fixture), original);
+}
+
+#[test]
+fn hook_install_refuses_settings_it_cannot_read_without_changing_them() {
+    let fixture = Fixture::synced();
+    fs::create_dir_all(fixture.ws.join(".claude")).unwrap();
+    fs::write(fixture.ws.join(".claude/settings.json"), "{ not json").unwrap();
+    let output = monolit_output(&fixture.ws, &["hook", "install"]);
+    assert!(!output.status.success());
+    assert!(
+        stderr_of(&output).contains("is not valid JSON; fix it first"),
+        "{}",
+        stderr_of(&output)
+    );
+    assert_eq!(fixture.read(".claude/settings.json"), "{ not json");
+}
