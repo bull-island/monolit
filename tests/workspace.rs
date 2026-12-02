@@ -1200,6 +1200,122 @@ fn a_rebased_feature_needs_force_to_update_its_pull_request() {
     );
 }
 
+// ---- test ----
+
+/// Give each named repo a test command in the manifest.
+fn set_test_commands(fixture: &Fixture, commands: &[(&str, &str)]) {
+    let mut manifest = fixture.read("monolit.toml");
+    for (repo, command) in commands {
+        let table = format!("[repos.{repo}]\n");
+        assert!(manifest.contains(&table), "{manifest}");
+        manifest = manifest.replace(&table, &format!("{table}test = \"{command}\"\n"));
+    }
+    fs::write(fixture.ws.join("monolit.toml"), manifest).unwrap();
+}
+
+#[test]
+fn test_runs_what_changed_and_what_depends_on_it_producers_first() {
+    let fixture = Fixture::synced();
+    fixture.declare_artifact("command = \"cat README.md\"");
+    set_test_commands(
+        &fixture,
+        &[
+            ("shared-lib", "echo lib-ok"),
+            ("backend", "echo backend-ok"),
+            ("frontend", "exit 3"),
+            ("py-client", "echo client-ok"),
+        ],
+    );
+    let output = monolit(&fixture.ws, &["test"]);
+    assert_eq!(
+        output,
+        "no repo has local commits or edits; nothing to test\n"
+    );
+
+    commit(&fixture.clone_dir("shared-lib"), "NOTES.md", "a change\n");
+    let plan = monolit(&fixture.ws, &["test", "--dry-run"]);
+    assert_eq!(
+        plan,
+        "\
+repo        why                    runs
+shared-lib  1 local commit(s)      echo lib-ok
+backend     depends on shared-lib  echo backend-ok
+frontend    depends on backend     exit 3
+py-client   depends on backend     echo client-ok
+frontend: tests its copy of openapi; `monolit artifact update` refreshes it from backend
+py-client: tests its copy of openapi; `monolit artifact update` refreshes it from backend
+local linking would be turned on for the run
+"
+    );
+
+    let output = monolit_output(&fixture.ws, &["test"]);
+    assert!(!output.status.success(), "a failing repo fails the command");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.starts_with(&plan[..plan.rfind("local linking").unwrap()]));
+    for expected in [
+        "\n== shared-lib: echo lib-ok ==\nlib-ok\n",
+        "\n== backend: echo backend-ok ==\nbackend-ok\n",
+        "\n== frontend: exit 3 ==\n",
+    ] {
+        assert!(
+            stdout.contains(expected),
+            "missing {expected:?} in:\n{stdout}"
+        );
+    }
+    assert!(
+        stdout.ends_with(
+            "\
+repo        result
+shared-lib  passed
+backend     passed
+frontend    FAILED (exit 3)
+py-client   passed
+"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("shared-lib/") && stdout.contains("local linking is off"),
+        "backend is linked to the local shared-lib for the run, then unlinked:\n{stdout}"
+    );
+    assert!(!fixture.ws.join(".cargo/config.toml").exists());
+}
+
+#[test]
+fn test_leaves_out_repos_the_change_cannot_reach() {
+    let fixture = Fixture::synced();
+    fixture.declare_artifact("command = \"cat README.md\"");
+    set_test_commands(&fixture, &[("frontend", "echo frontend-ok")]);
+    fs::write(fixture.clone_dir("frontend").join("new.ts"), "export {};\n").unwrap();
+
+    let output = monolit(&fixture.ws, &["test"]);
+    assert!(
+        output.starts_with(
+            "\
+repo      why                  runs
+frontend  uncommitted changes  echo frontend-ok
+"
+        ),
+        "{output}"
+    );
+    assert!(
+        output.ends_with("repo      result\nfrontend  passed\n"),
+        "{output}"
+    );
+
+    // Naming a repo asks what a change there would mean, before making it.
+    let plan = monolit(&fixture.ws, &["test", "--dry-run", "backend"]);
+    assert!(row(&plan, "backend").contains("named"), "{plan}");
+    assert!(
+        row(&plan, "py-client").contains("depends on backend"),
+        "{plan}"
+    );
+    assert!(!plan.contains("shared-lib"), "{plan}");
+
+    let output = monolit_output(&fixture.ws, &["test", "nowhere"]);
+    assert!(stderr_of(&output).contains("nowhere is not a repo in this workspace"));
+}
+
 // ---- dependencies, linking and artifacts ----
 
 fn append(path: &Path, text: &str) {

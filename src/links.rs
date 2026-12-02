@@ -27,7 +27,7 @@ pub enum Ecosystem {
 }
 
 impl Ecosystem {
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Cargo => "Cargo",
             Self::Npm => "npm",
@@ -445,7 +445,7 @@ pub fn detect(ws: &Workspace) -> Result<Vec<Link>> {
 }
 
 /// The repo a workspace-relative path such as `frontend/openapi.json` belongs to.
-fn repo_of(path: &str) -> &str {
+pub fn repo_of(path: &str) -> &str {
     path.split('/').next().unwrap_or_default()
 }
 

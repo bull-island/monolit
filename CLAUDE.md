@@ -23,6 +23,7 @@ If `cargo` is not found, run `source "$HOME/.cargo/env"` first.
 - `src/schedule.rs` `schedule ...`: the launchd agent that runs `sync` on a timer
 - `src/symbols.rs`, `src/detect.rs`, `src/map.rs` the code map and `find`
 - `src/forge.rs`, `src/feature.rs` pull requests through `gh`, and `feature ...`
+- `src/testing.rs` `test`: which repos a local change reaches, and running their tests
 - `src/links.rs`, `src/artifact.rs` `deps`, `link`, `unlink`, `artifact ...`
 - `fixtures/` four small repos the tests clone; `tests/fake_gh.py` stands in for `gh`
 - `bench/` measures the map with headless Claude Code runs

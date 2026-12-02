@@ -53,6 +53,7 @@ monolit sync                      # clone, record commits in monolit.lock, gener
 | `monolit feature status [name]` | Commits, push state, and each pull request's stage, checks and review. |
 | `monolit feature finish <name>` | Delete the branch wherever its pull request has merged. |
 | `monolit deps` | Which repos depend on which, and how far each git pin has fallen behind. |
+| `monolit test [--dry-run] [repo...]` | Run the tests of the repos with local changes and of every repo that depends on them. |
 | `monolit link` / `monolit unlink` | Make Rust consumers build against the sibling clones, and undo it. |
 | `monolit artifact check` / `update` | Compare, or regenerate, copies of files one repo generates for others. |
 
@@ -140,6 +141,36 @@ repo is modified. Two things to know while linked: a consumer's `Cargo.lock`
 records the local path, which you should not commit, and building the library
 itself prints a harmless "patch was not used" warning. Linking for Python,
 JavaScript and C++ is not built yet.
+
+### Testing only what a change can reach
+
+```sh
+monolit test --dry-run     # which repos would be tested, and why
+monolit test               # run them, producers first
+monolit test backend       # as if backend had changed: it and everything downstream
+```
+
+`monolit test` finds the repos with local commits or uncommitted edits, adds
+every repo that depends on them (through packages or artifact copies, however
+indirectly), and runs each one's test command, producers first. A failure does
+not stop the rest; the command exits non-zero if any failed.
+
+monolit decides which repos run. What runs inside a repo is its `test` command
+in `monolit.toml`, or the one its build files imply, so a selective runner
+narrows it further:
+
+```toml
+[repos.py-client]
+url = "git@github.com:acme/py-client.git"
+test = "uv run pytest --testmon"
+```
+
+A consumer's tests only see a local change in its producer when the two are
+linked. Rust consumers are linked for the run and unlinked afterwards, unless
+linking was already on. Consumers that cannot be linked yet (npm, Python) are
+listed, as are artifact copies that may need `monolit artifact update`. After
+a linked run Cargo may leave a consumer's `Cargo.lock` modified, which makes
+that repo count as changed next time; `git checkout Cargo.lock` clears it.
 
 ### Generated files copied between repos
 
@@ -237,18 +268,14 @@ you already know.
 
 Next:
 
-1. **Smart testing**, so a change does not mean testing everything.
-   `monolit test` finds the repos with local commits or edits, adds the repos
-   that depend on them (the graph `monolit deps` already builds, plus artifact
-   copies), and runs only those test commands, producers first, with a
-   `--dry-run` that shows the plan. In Cargo workspaces it can narrow to the
-   crates touched and their dependents. A consumer only sees a change when it
-   is linked to the local producer, so the run turns Rust linking on and flags
-   consumers it cannot link.
+1. **Local linking beyond Rust**: Python, JavaScript and C++. Until then
+   `monolit test` can only warn that such a consumer is not testing the local
+   change, and a selective runner like testmon cannot see across repos.
 
 Later:
 
-- Local linking beyond Rust: Python, JavaScript and C++.
+- Narrowing `monolit test` to the crates touched, and their dependents, inside a
+  Cargo workspace.
 - Moving a git pin once the producer's pull request has merged.
 - Being told when a pull request merges, rather than asking with
   `feature status`.

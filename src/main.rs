@@ -15,6 +15,7 @@ mod map;
 mod schedule;
 mod symbols;
 mod sync;
+mod testing;
 
 use std::process::ExitCode;
 
@@ -87,6 +88,14 @@ enum Command {
     Link,
     /// Undo `link`: consumers build against the versions they declare again
     Unlink,
+    /// Run the tests of the repos with local changes and of every repo that depends on them
+    Test {
+        /// Show which repos would be tested, and why, without running anything
+        #[arg(long)]
+        dry_run: bool,
+        /// Treat these repos as changed instead of looking for local changes
+        repos: Vec<String>,
+    },
     /// Generated files that one repo produces and others keep copies of
     Artifact {
         #[command(subcommand)]
@@ -194,6 +203,11 @@ fn run(command: Command) -> Result<ExitCode> {
         Command::Deps => links::deps(&Workspace::discover()?)?,
         Command::Link => links::link(&Workspace::discover()?)?,
         Command::Unlink => links::unlink(&Workspace::discover()?)?,
+        Command::Test { dry_run, repos } => {
+            if !testing::test(&Workspace::discover()?, &repos, dry_run)? {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
         Command::Artifact { command } => {
             let ws = Workspace::discover()?;
             match command {
