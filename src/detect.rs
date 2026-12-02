@@ -60,9 +60,9 @@ impl Found {
     }
 }
 
-pub fn detect(tree: &mut Tree, spec: &RepoSpec) -> RepoInfo {
+pub fn detect(tree: &mut Tree, name: &str, spec: &RepoSpec) -> RepoInfo {
     let mut found = Found::default();
-    rust(tree, &mut found);
+    rust(tree, name, &mut found);
     python(tree, &mut found);
     node(tree, &mut found);
     if tree.has("CMakeLists.txt") {
@@ -104,11 +104,19 @@ pub fn detect(tree: &mut Tree, spec: &RepoSpec) -> RepoInfo {
     }
 }
 
-fn rust(tree: &mut Tree, found: &mut Found) {
-    if let Some(cargo) = tree.read_text("Cargo.toml") {
-        let description = toml_string(&cargo, &["package", "description"]);
-        found.add("Rust", description, Some("cargo build"), Some("cargo test"));
-    }
+fn rust(tree: &mut Tree, name: &str, found: &mut Found) {
+    let Some(cargo) = tree.read_text("Cargo.toml") else {
+        return;
+    };
+    // A root manifest that only declares a workspace describes nothing; the
+    // member crate named after the repo usually speaks for it.
+    let description = toml_string(&cargo, &["package", "description"])
+        .or_else(|| toml_string(&cargo, &["workspace", "package", "description"]))
+        .or_else(|| {
+            let member = tree.read_text(&format!("{name}/Cargo.toml"))?;
+            toml_string(&member, &["package", "description"])
+        });
+    found.add("Rust", description, Some("cargo build"), Some("cargo test"));
 }
 
 fn python(tree: &mut Tree, found: &mut Found) {

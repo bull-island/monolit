@@ -6,11 +6,16 @@ use anyhow::{Context, Result, bail};
 
 use crate::git::{self, git, git_ok};
 use crate::links;
-use crate::manifest::{LockEntry, RepoSpec, Workspace};
+use crate::manifest::{self, LockEntry, RepoSpec, Workspace};
 
 /// Clone or fetch every repo and record the upstream commits in the lock.
 /// One repo failing does not stop the others; returns whether all succeeded.
 pub fn sync(ws: &Workspace, rebase: bool) -> Result<bool> {
+    // Also repairs workspaces whose repos were added to the manifest by hand,
+    // or by a version that left the clones invisible to search tools.
+    let names: Vec<String> = ws.manifest.repos.keys().cloned().collect();
+    manifest::ignore_clones(&ws.root, &names)?;
+
     let mut lock = ws.lock()?;
     lock.repos
         .retain(|name, _| ws.manifest.repos.contains_key(name));

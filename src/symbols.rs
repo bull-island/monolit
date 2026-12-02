@@ -91,7 +91,7 @@ pub fn extract(path: &str, source: &[u8]) -> Vec<Symbol> {
     };
     let root = tree.root_node();
     match lang {
-        Lang::Rust => collector.rust(root, ""),
+        Lang::Rust => collector.rust(root, "", true),
         Lang::Python => collector.python(root, None),
         Lang::TypeScript | Lang::Tsx | Lang::JavaScript => collector.script(root),
         Lang::Cpp => collector.cpp(root, ""),
@@ -139,7 +139,8 @@ impl<'a> Collector<'a> {
 
     // ---- Rust ----
 
-    fn rust(&mut self, parent: Node, scope: &str) {
+    /// `visible` is false inside a module that is not itself public.
+    fn rust(&mut self, parent: Node, scope: &str, visible: bool) {
         let mut cursor = parent.walk();
         for node in parent.named_children(&mut cursor) {
             let kind = match node.kind() {
@@ -154,7 +155,7 @@ impl<'a> Collector<'a> {
                 "macro_definition" => "macro",
                 "mod_item" => "mod",
                 "impl_item" => {
-                    self.rust_impl(node, scope);
+                    self.rust_impl(node, scope, visible);
                     continue;
                 }
                 _ => continue,
@@ -168,7 +169,8 @@ impl<'a> Collector<'a> {
                     if let Some(body) = node.child_by_field_name("body")
                         && !matches!(name, "tests" | "test")
                     {
-                        self.rust(body, &format!("{scope}{name}::"));
+                        let visible = visible && self.is_pub(node);
+                        self.rust(body, &format!("{scope}{name}::"), visible);
                     }
                 }
                 "macro" => {
@@ -182,7 +184,7 @@ impl<'a> Collector<'a> {
                     );
                 }
                 _ => {
-                    let public = has_child(node, "visibility_modifier");
+                    let public = visible && self.is_pub(node);
                     let signature = self.signature(node, &["body", "value"]);
                     self.push(kind, format!("{scope}{name}"), node, signature, public);
                 }
@@ -190,7 +192,7 @@ impl<'a> Collector<'a> {
         }
     }
 
-    fn rust_impl(&mut self, node: Node, scope: &str) {
+    fn rust_impl(&mut self, node: Node, scope: &str, visible: bool) {
         // A trait impl restates the trait's interface; only inherent methods add API.
         if node.child_by_field_name("trait").is_some() {
             return;
@@ -216,9 +218,16 @@ impl<'a> Collector<'a> {
                 format!("{scope}{ty}::{name}"),
                 item,
                 signature,
-                has_child(item, "visibility_modifier"),
+                visible && self.is_pub(item),
             );
         }
+    }
+
+    /// Plain `pub`. `pub(crate)` and its relatives are visible inside the crate only.
+    fn is_pub(&self, node: Node) -> bool {
+        let mut cursor = node.walk();
+        node.children(&mut cursor)
+            .any(|child| child.kind() == "visibility_modifier" && self.text(child) == "pub")
     }
 
     fn has_macro_export(&self, node: Node) -> bool {
@@ -556,11 +565,6 @@ impl<'a> Collector<'a> {
     }
 }
 
-fn has_child(node: Node, kind: &str) -> bool {
-    let mut cursor = node.walk();
-    node.children(&mut cursor).any(|child| child.kind() == kind)
-}
-
 /// Step one level into a C/C++ declarator. Most kinds name the inner declarator
 /// with a field; reference declarators just nest it.
 fn inner_declarator(node: Node) -> Option<Node> {
@@ -639,6 +643,7 @@ where
 }
 mod helpers;
 pub mod nested { pub fn inner() {} }
+mod hidden { pub fn unreachable() {} }
 #[macro_export]
 macro_rules! shout { () => {}; }
 #[cfg(test)]
@@ -652,13 +657,14 @@ mod tests { fn ignored() {} }
             vec![
                 entry("const", "LIMIT", true),
                 entry("struct", "Item", true),
-                entry("struct", "ItemId", true),
+                entry("struct", "ItemId", false),
                 entry("enum", "Hidden", false),
                 entry("trait", "Store", true),
                 entry("method", "Item::new", true),
                 entry("method", "Item::secret", false),
                 entry("fn", "load", true),
                 entry("fn", "nested::inner", true),
+                entry("fn", "hidden::unreachable", false),
                 entry("macro", "shout", true),
             ]
         );

@@ -1,0 +1,57 @@
+# Questions for the stand-in workspace built by bench/setup-tokio-stack.sh:
+# ten related Rust repos (tokio, hyper, tower, axum and friends).
+#
+# `expect` lists strings a correct answer contains; the score is the share found.
+# The expectations were checked by hand against the repos as of 2026-12-02 and
+# will drift as upstream moves files around.
+
+[[task]]
+name = "serve-path"
+prompt = """
+In this workspace, where is the function behind `axum::serve` actually defined
+(file path)? It drives each connection with two types from the hyper-util
+repo: one that builds the HTTP connection and one that adapts a tower service
+for hyper. Name both types and the file in hyper-util that defines each.
+"""
+expect = ["tower-serve/src/serve.rs", "server/conn/auto/mod.rs", "TowerToHyperService", "service/glue.rs"]
+
+[[task]]
+name = "buf-impact"
+prompt = """
+Suppose the `Buf` trait in the bytes repo gained a new required method. Which
+types defined in the OTHER repos of this workspace implement `Buf` and would
+need updating? Ignore tests and benches. List each type with its file path, and
+say which repos have no such type.
+"""
+expect = ["SendBuf", "WriteBuf", "BufList", "EncodedBuf", "ChunkSize", "Cursor"]
+
+[[task]]
+name = "who-depends"
+prompt = """
+Which repos in this workspace, other than tower itself, declare a dependency on
+the `tower-service` crate in any of their Cargo.toml files? For each, give the
+version requirement and one Cargo.toml that declares it.
+"""
+expect = ["axum", "hyper-util", "tower-http", "tracing-tower", "0.3"]
+
+[[task]]
+name = "trace-span"
+prompt = """
+tower-http's `TraceLayer` creates a span for every request by default. Which
+type and method create that span, and in which file? Which macro from the
+tracing repo does it invoke, and in which file of the tracing repo is that
+macro defined?
+"""
+expect = ["DefaultMakeSpan", "trace/make_span.rs", "span!", "tracing/tracing/src/macros.rs"]
+
+# A control: one file in one repo. The map should not help here, so this shows
+# what it costs when it is of no use.
+[[task]]
+name = "notify-control"
+prompt = """
+In the tokio repo, a `Notified` future can be created before
+`Notify::notify_waiters` is called but polled only afterwards, and it still
+completes. Explain the mechanism: which counter makes this work, where is it
+stored, and where is it compared? Cite the file.
+"""
+expect = ["notify_waiters_calls", "sync/notify.rs", "state"]

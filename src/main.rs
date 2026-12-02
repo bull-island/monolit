@@ -60,7 +60,11 @@ enum Command {
     /// Show each repo's branch and distance from upstream, without fetching
     Status,
     /// Regenerate the code map from the commits in monolit.lock
-    Map,
+    Map {
+        /// Leave the listing of files and definitions out of the per-repo maps
+        #[arg(long)]
+        no_layout: bool,
+    },
     /// Find definitions by name across every repo
     Find {
         /// Case-insensitive substring of the definition's name
@@ -149,14 +153,14 @@ fn run(command: Command) -> Result<ExitCode> {
             let ws = Workspace::discover()?;
             let all_synced = sync::sync(&ws, rebase)?;
             if !no_map {
-                map::map(&ws)?;
+                map::map(&ws, true)?;
             }
             if !all_synced {
                 return Ok(ExitCode::FAILURE);
             }
         }
         Command::Status => sync::status(&Workspace::discover()?)?,
-        Command::Map => map::map(&Workspace::discover()?)?,
+        Command::Map { no_layout } => map::map(&Workspace::discover()?, !no_layout)?,
         Command::Find { query } => map::find(&Workspace::discover()?, &query)?,
         Command::Feature { command } => run_feature(&Workspace::discover()?, command)?,
         Command::Deps => links::deps(&Workspace::discover()?)?,

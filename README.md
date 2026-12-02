@@ -15,6 +15,10 @@ them without reading everything.
 - **Real clones, not rewritten history.** Each repo stays an independent clone,
   so pull requests are native, IDEs that show per-repo git state keep working,
   and there is no history import to keep in sync or split back out.
+- **Ignored by git, visible to search.** The top-level repo git-ignores the
+  clones, and a `.ignore` file un-ignores them for ripgrep-based search tools
+  (Claude Code's Grep among them), which would otherwise find nothing in any
+  repo when searching from the top.
 - **The top level is the timeline.** `monolit.lock` records the upstream commit
   of every repo at each sync. Commit it, and the top-level repo's own history
   answers "what did the whole system look like then".
@@ -183,6 +187,27 @@ other: a Rust library, a Rust backend that pins it by git revision and
 generates an OpenAPI spec, and a TypeScript frontend and a Python client that
 each commit a copy of that spec. Pull request tests run against
 `tests/fake_gh.py`, a stand-in for `gh`, so they never touch GitHub.
+
+### Measuring what the map saves
+
+`bench/run.py` puts the same read-only questions to headless Claude Code in two
+copies of a workspace, one plain and one set up with monolit, and compares
+tokens, cost, turns and whether the answers were right.
+
+```sh
+bench/setup-tokio-stack.sh /tmp/monolit-bench      # ten public Rust repos as a stand-in workspace
+uv run bench/run.py run \
+    --workspace plain=/tmp/monolit-bench/w1/workspace --workspace mapped=/tmp/monolit-bench/w2/workspace \
+    --tasks bench/tasks-tokio-stack.toml --out /tmp/monolit-bench/results --model haiku
+```
+
+The first workspace named is the baseline; add more `--workspace` copies to
+compare variants, such as one mapped with `monolit map --no-layout`.
+
+Every run spends tokens on your account; `--max-usd` caps each one. To measure
+your own workspace, make a second copy of it, run `monolit init` and
+`monolit sync` in that copy, and write a tasks file of questions whose answers
+you already know.
 
 ## Roadmap
 

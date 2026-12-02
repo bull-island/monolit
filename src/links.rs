@@ -493,39 +493,52 @@ pub fn merge_order(
 
 // ---- describing the graph, for the map ----
 
-/// What a link's consumer depends on: the package, where it lives and how it is required.
-fn link_target(link: &Link) -> String {
-    format!(
-        "`{}` from `{}/` ({}, {}; declared in `{}/{}`)",
-        link.dependency.name,
-        link.producer_path,
-        link.dependency.ecosystem.label(),
-        link.dependency.requirement.describe(),
-        link.consumer,
-        link.dependency.declared_in
-    )
+/// A git requirement is worth spelling out: its consumer sees a change only once the pin moves.
+fn pin_note(link: &Link) -> Option<String> {
+    let pinned = matches!(link.dependency.requirement, Requirement::Git { .. });
+    pinned.then(|| link.dependency.requirement.describe())
+}
+
+fn code_list<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
+    names
+        .into_iter()
+        .map(|name| format!("`{name}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// What an artifact's producer generates, and where the copies are.
 fn artifact_output(artifact: &ArtifactSpec) -> String {
-    let copies: Vec<String> = artifact
-        .copies
-        .iter()
-        .map(|copy| format!("`{copy}`"))
-        .collect();
+    let copies = code_list(artifact.copies.iter().map(String::as_str));
     format!(
-        "the `{}` artifact ({}); copies are kept in {}",
+        "the `{}` artifact ({}); copies are kept in {copies}",
         artifact.name,
-        artifact.source(),
-        copies.join(", ")
+        artifact.source()
     )
 }
 
-/// Every connection in the workspace, one line each, for the index.
+/// Every connection in the workspace, for the index: one line per consuming
+/// repo and one per artifact. Package-level detail is `monolit deps`' job.
 pub fn describe_all(links: &[Link], artifacts: &[ArtifactSpec]) -> Vec<String> {
-    let uses = links
-        .iter()
-        .map(|link| format!("`{}/` uses {}", link.consumer, link_target(link)));
+    let mut consumers: BTreeMap<&str, BTreeMap<&str, Option<String>>> = BTreeMap::new();
+    for link in links {
+        let pin = consumers
+            .entry(&link.consumer)
+            .or_default()
+            .entry(&link.producer)
+            .or_default();
+        *pin = pin.take().or(pin_note(link));
+    }
+    let uses = consumers.into_iter().map(|(consumer, producers)| {
+        let producers: Vec<String> = producers
+            .into_iter()
+            .map(|(producer, pin)| match pin {
+                Some(pin) => format!("`{producer}/` ({pin})"),
+                None => format!("`{producer}/`"),
+            })
+            .collect();
+        format!("`{consumer}/` uses {}", producers.join(", "))
+    });
     let generates = artifacts.iter().map(|artifact| {
         format!(
             "`{}/` generates {}",
@@ -539,26 +552,53 @@ pub fn describe_all(links: &[Link], artifacts: &[ArtifactSpec]) -> Vec<String> {
 /// What an agent working in `repo` needs to know about its connections.
 pub fn describe_for(repo: &str, links: &[Link], artifacts: &[ArtifactSpec]) -> Vec<String> {
     let mut lines = Vec::new();
+
+    let mut producers: BTreeMap<&str, Vec<&Link>> = BTreeMap::new();
     for link in links.iter().filter(|link| link.consumer == repo) {
-        let pinned = matches!(
-            link.dependency.requirement,
-            Requirement::Git { rev: Some(_), .. }
-        );
-        let consequence = if pinned {
-            "A change there reaches this repo only when the pin is moved."
-        } else {
-            "A change there reaches this repo when a new version is released and taken up."
-        };
-        lines.push(format!("Depends on {}. {consequence}", link_target(link)));
+        producers.entry(&link.producer).or_default().push(link);
     }
+    for (producer, group) in producers {
+        let packages: BTreeSet<&str> = group
+            .iter()
+            .map(|link| link.dependency.name.as_str())
+            .collect();
+        let packages = code_list(packages);
+        let pins: BTreeSet<String> = group
+            .iter()
+            .filter_map(|link| {
+                Some(format!(
+                    "{} in `{repo}/{}`",
+                    pin_note(link)?,
+                    link.dependency.declared_in
+                ))
+            })
+            .collect();
+        lines.push(if pins.is_empty() {
+            format!("Depends on `{producer}/` for {packages}, by released version.")
+        } else {
+            let pins = pins.into_iter().collect::<Vec<_>>().join("; ");
+            format!("Depends on `{producer}/` for {packages} ({pins}). A change there reaches this repo only when the pin is moved.")
+        });
+    }
+
+    let mut consumers: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for link in links.iter().filter(|link| link.producer == repo) {
+        consumers
+            .entry(&link.consumer)
+            .or_default()
+            .insert(&link.dependency.name);
+    }
+    if !consumers.is_empty() {
+        let users: Vec<String> = consumers
+            .into_iter()
+            .map(|(consumer, packages)| format!("`{consumer}/` ({})", code_list(packages)))
+            .collect();
         lines.push(format!(
-            "Used by `{}/`: it requires `{}` ({}). Changing that package's public interface affects it.",
-            link.consumer,
-            link.dependency.name,
-            link.dependency.requirement.describe()
+            "Used by {}. Changing the public interface of those packages affects them.",
+            users.join(", ")
         ));
     }
+
     for artifact in artifacts {
         if artifact.from == repo {
             lines.push(format!(
@@ -587,31 +627,44 @@ pub fn deps(ws: &Workspace) -> Result<()> {
     }
     if !links.is_empty() {
         let lock = ws.lock()?;
-        let mut rows = Vec::new();
+        // One row per package a repo uses: its member crates often ask for it in different ways.
+        let mut requirements: BTreeMap<[&str; 4], Vec<String>> = BTreeMap::new();
         for link in &links {
-            let mut how = format!(
-                "{} {}",
-                link.dependency.ecosystem.label(),
-                link.dependency.requirement.describe().replace('`', "")
-            );
+            let mut how = link.dependency.requirement.describe().replace('`', "");
             if let Requirement::Git { rev: Some(rev), .. } = &link.dependency.requirement {
                 let upstream = format!("origin/{}", ws.tracked_branch(&lock, &link.producer)?);
-                how.push_str(&match git(
+                let behind = git(
                     &ws.root.join(&link.producer),
                     &["rev-list", "--count", &format!("{rev}..{upstream}")],
-                ) {
+                );
+                how.push_str(&match behind {
                     Ok(behind) if behind == "0" => format!(", level with {upstream}"),
                     Ok(behind) => format!(", {behind} commit(s) behind {upstream}"),
                     Err(_) => ", a commit this clone does not have".to_string(),
                 });
             }
-            rows.push([
-                link.consumer.clone(),
-                link.dependency.name.clone(),
-                link.producer_path.clone(),
-                how,
-            ]);
+            let key = [
+                link.consumer.as_str(),
+                link.dependency.name.as_str(),
+                link.producer_path.as_str(),
+                link.dependency.ecosystem.label(),
+            ];
+            let seen = requirements.entry(key).or_default();
+            if !seen.contains(&how) {
+                seen.push(how);
+            }
         }
+        let rows: Vec<[String; 4]> = requirements
+            .into_iter()
+            .map(|([consumer, package, from, ecosystem], how)| {
+                [
+                    consumer.to_string(),
+                    package.to_string(),
+                    from.to_string(),
+                    format!("{ecosystem} {}", how.join("; ")),
+                ]
+            })
+            .collect();
         print_table(["repo", "uses", "from", "how"], &rows);
     }
     if !ws.manifest.artifacts.is_empty() {
@@ -1050,20 +1103,62 @@ sourced_pkg = { git = "https://example.com/acme/sourced.git", rev = "abc" }
         let backend = describe_for("backend", &links, &artifacts);
         assert_eq!(
             backend[0],
-            "Depends on `shared-lib` from `shared-lib/` (Cargo, git pin `54bcc26`; declared in `backend/Cargo.toml`). A change there reaches this repo only when the pin is moved."
+            "Depends on `shared-lib/` for `shared-lib` (git pin `54bcc26` in `backend/Cargo.toml`). A change there reaches this repo only when the pin is moved."
         );
-        assert!(backend[1].starts_with("Generates the `openapi` artifact (`make spec`); copies are kept in `frontend/openapi.json`."), "{}", backend[1]);
+        assert!(
+            backend[1].starts_with("Generates the `openapi` artifact (`make spec`); copies are kept in `frontend/openapi.json`."),
+            "{}",
+            backend[1]
+        );
 
         let library = describe_for("shared-lib", &links, &artifacts);
         assert_eq!(
             library,
             [
-                "Used by `backend/`: it requires `shared-lib` (git pin `54bcc26`). Changing that package's public interface affects it."
+                "Used by `backend/` (`shared-lib`). Changing the public interface of those packages affects them."
             ]
         );
 
         let frontend = describe_for("frontend", &links, &artifacts);
-        assert!(frontend[0].starts_with("`frontend/openapi.json` is a copy of the `openapi` artifact generated by `backend/`."), "{}", frontend[0]);
-        assert_eq!(describe_all(&links, &artifacts).len(), 2);
+        assert!(
+            frontend[0].starts_with("`frontend/openapi.json` is a copy of the `openapi` artifact generated by `backend/`."),
+            "{}",
+            frontend[0]
+        );
+        assert_eq!(
+            describe_all(&links, &artifacts)[0],
+            "`backend/` uses `shared-lib/` (git pin `54bcc26`)"
+        );
+    }
+
+    #[test]
+    fn many_declarations_of_one_dependency_read_as_one_connection() {
+        // A repo of several crates asks for the same packages again and again.
+        let mut links = vec![
+            link("axum", "tokio"),
+            link("axum", "tokio"),
+            link("axum", "bytes"),
+            link("hyper", "tokio"),
+        ];
+        links[1].dependency.requirement = version("1.44");
+        links[1].dependency.name = "tokio-util".to_string();
+
+        assert_eq!(
+            describe_all(&links, &[]),
+            ["`axum/` uses `bytes/`, `tokio/`", "`hyper/` uses `tokio/`"]
+        );
+        assert_eq!(
+            describe_for("axum", &links, &[]),
+            [
+                "Depends on `bytes/` for `bytes`, by released version.",
+                "Depends on `tokio/` for `tokio`, `tokio-util`, by released version."
+            ]
+        );
+        assert_eq!(
+            describe_for("tokio", &links, &[]),
+            [
+                "Used by `axum/` (`tokio`, `tokio-util`), `hyper/` (`tokio`). Changing the public interface of those packages affects them."
+            ]
+        );
     }
 }

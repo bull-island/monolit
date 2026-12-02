@@ -206,7 +206,7 @@ impl Workspace {
             bail!("{name} is already in {MANIFEST}");
         }
         append_repo(&self.root, &name, url, branch)?;
-        ensure_ignored(&self.root, &[format!("{name}/")])?;
+        ignore_clones(&self.root, std::slice::from_ref(&name))?;
         Ok(name)
     }
 }
@@ -220,7 +220,6 @@ pub fn init(root: &Path) -> Result<Vec<String>> {
     fs::write(&path, MANIFEST_HEADER)
         .with_context(|| format!("cannot write {}", path.display()))?;
 
-    let mut ignored = vec![".monolit/".to_string()];
     let mut adopted = Vec::new();
     for name in existing_clones(root)? {
         // A clone without an origin has nowhere to sync from; leave it alone.
@@ -228,10 +227,10 @@ pub fn init(root: &Path) -> Result<Vec<String>> {
             continue;
         };
         append_repo(root, &name, &url, None)?;
-        ignored.push(format!("{name}/"));
         adopted.push(name);
     }
-    ensure_ignored(root, &ignored)?;
+    ensure_ignored(root, &[".monolit/".to_string()])?;
+    ignore_clones(root, &adopted)?;
 
     // The top level is a repository of its own, so the lock's history can be committed.
     if !git::git_ok(root, &["rev-parse", "--is-inside-work-tree"]) {
@@ -281,20 +280,38 @@ pub fn toml_string(value: &str) -> String {
 
 /// Add root-anchored entries to the top-level `.gitignore` unless already present.
 pub fn ensure_ignored(root: &Path, entries: &[String]) -> Result<()> {
-    let path = root.join(".gitignore");
-    let mut text = fs::read_to_string(&path).unwrap_or_default();
-    for entry in entries {
-        let line = format!("/{entry}");
+    let lines: Vec<String> = entries.iter().map(|entry| format!("/{entry}")).collect();
+    ensure_lines(&root.join(".gitignore"), &lines)
+}
+
+/// Keep the clones out of the top-level repository without hiding them from search.
+///
+/// The top-level repo must ignore the clones, but search tools built on ripgrep
+/// (Claude Code's Grep among them) skip whatever git ignores, so a search from
+/// the top of the workspace would find nothing in any repo. Those tools give
+/// `.ignore` precedence over `.gitignore`, so un-ignoring the clones there makes
+/// them searchable again while git goes on ignoring them.
+pub fn ignore_clones(root: &Path, names: &[String]) -> Result<()> {
+    let ignored: Vec<String> = names.iter().map(|name| format!("{name}/")).collect();
+    ensure_ignored(root, &ignored)?;
+    let searchable: Vec<String> = names.iter().map(|name| format!("!/{name}/")).collect();
+    ensure_lines(&root.join(".ignore"), &searchable)
+}
+
+/// Append each line to the file unless it is already there.
+fn ensure_lines(path: &Path, lines: &[String]) -> Result<()> {
+    let mut text = fs::read_to_string(path).unwrap_or_default();
+    for line in lines {
         if text.lines().any(|existing| existing.trim() == line) {
             continue;
         }
         if !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');
         }
-        text.push_str(&line);
+        text.push_str(line);
         text.push('\n');
     }
-    fs::write(&path, text).with_context(|| format!("cannot write {}", path.display()))
+    fs::write(path, text).with_context(|| format!("cannot write {}", path.display()))
 }
 
 fn name_from_url(url: &str) -> Result<String> {
