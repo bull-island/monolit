@@ -105,6 +105,9 @@ enum Command {
         /// Run tests even where they already passed in the repo's current state
         #[arg(long)]
         force: bool,
+        /// Keep test output in .monolit/test-logs/ and print only the end of what failed
+        #[arg(long)]
+        quiet: bool,
         /// Treat these repos as changed instead of looking for local changes
         repos: Vec<String>,
     },
@@ -135,9 +138,16 @@ enum ScheduleCommand {
 #[derive(Subcommand)]
 enum HookCommand {
     /// Add the session-start sync to .claude/settings.json, replacing any earlier one
-    Install,
-    /// Remove only the entry monolit added
+    Install {
+        /// Also run `monolit test` whenever Claude finishes a turn, and hand failures back to it
+        #[arg(long)]
+        test: bool,
+    },
+    /// Remove only the entries monolit added
     Remove,
+    /// What the after-turn hook runs: test quietly, and block the stop on a new failure
+    #[command(hide = true)]
+    Check,
 }
 
 #[derive(Subcommand)]
@@ -219,8 +229,9 @@ fn run(command: Command) -> Result<ExitCode> {
         Command::Hook { command } => {
             let ws = Workspace::discover()?;
             match command {
-                HookCommand::Install => hook::install(&ws)?,
+                HookCommand::Install { test } => hook::install(&ws, test)?,
                 HookCommand::Remove => hook::remove(&ws)?,
+                HookCommand::Check => return hook::check(&ws),
             }
         }
         Command::Schedule { command } => {
@@ -245,9 +256,17 @@ fn run(command: Command) -> Result<ExitCode> {
         Command::Test {
             dry_run,
             force,
+            quiet,
             repos,
         } => {
-            if !testing::test(&Workspace::discover()?, &repos, dry_run, force)? {
+            let options = testing::Options {
+                dry_run,
+                force,
+                quiet,
+                skip_known_failures: false,
+            };
+            if testing::test(&Workspace::discover()?, &repos, &options)? != testing::Outcome::Passed
+            {
                 return Ok(ExitCode::FAILURE);
             }
         }

@@ -11,6 +11,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 
 use crate::detect;
 use crate::git::{self, Tree, git};
@@ -18,8 +19,42 @@ use crate::links::{self, Ecosystem};
 use crate::manifest::Workspace;
 use crate::sync::print_table;
 
-/// Each repo's fingerprint at its last passing run, relative to the workspace root.
-const PASSED: &str = ".monolit/tested.json";
+/// The record of past runs, relative to the workspace root.
+const RECORD: &str = ".monolit/tested.json";
+/// Where a quiet run keeps each repo's full test output.
+const LOGS: &str = ".monolit/test-logs";
+/// How much of a failing repo's output a quiet run prints.
+const FAILURE_TAIL_LINES: usize = 40;
+
+/// Each repo's fingerprint at its last passing run, and at its last failing one.
+#[derive(Default, Serialize, Deserialize)]
+struct Record {
+    #[serde(default)]
+    passed: BTreeMap<String, String>,
+    #[serde(default)]
+    failed: BTreeMap<String, String>,
+}
+
+#[derive(Default)]
+pub struct Options {
+    /// Show what would run, and why, without running anything.
+    pub dry_run: bool,
+    /// Run tests even where they already passed in the repo's current state.
+    pub force: bool,
+    /// Keep test output in log files and print only the end of what failed.
+    pub quiet: bool,
+    /// Do not rerun tests that already failed in the repo's current state.
+    pub skip_known_failures: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Outcome {
+    Passed,
+    /// A test command ran and failed.
+    Failed,
+    /// Nothing failed that had not already failed in the same state.
+    FailedAsBefore,
+}
 
 struct Step<'a> {
     repo: &'a str,
@@ -29,6 +64,8 @@ struct Step<'a> {
     fingerprint: String,
     /// The tests already passed with this fingerprint, so they need not run.
     passed_before: bool,
+    /// The tests already failed with this fingerprint, and rerunning was not asked for.
+    failed_before: bool,
     /// Source directories of local producers to put on `PYTHONPATH`, relative
     /// to the workspace root. Entries there come before installed packages, so
     /// a Python consumer imports the sibling clone without anything being installed.
@@ -37,9 +74,8 @@ struct Step<'a> {
 
 /// Test the repos with local changes, or `seeds` when given, and every repo
 /// downstream of them, producers first. A repo whose tests already passed in
-/// its current state is skipped unless `force`. Returns whether every test
-/// command passed.
-pub fn test(ws: &Workspace, seeds: &[String], dry_run: bool, force: bool) -> Result<bool> {
+/// its current state is skipped unless `options.force`.
+pub fn test(ws: &Workspace, seeds: &[String], options: &Options) -> Result<Outcome> {
     let changed = if seeds.is_empty() {
         local_changes(ws)?
     } else {
@@ -47,7 +83,7 @@ pub fn test(ws: &Workspace, seeds: &[String], dry_run: bool, force: bool) -> Res
     };
     if changed.is_empty() {
         println!("no repo has local commits or edits; nothing to test");
-        return Ok(true);
+        return Ok(Outcome::Passed);
     }
 
     let links = links::detect(ws)?;
@@ -109,7 +145,7 @@ pub fn test(ws: &Workspace, seeds: &[String], dry_run: bool, force: bool) -> Res
     }
 
     let linked = needs_link || links::is_linked(ws);
-    let mut passed = read_passed(ws);
+    let mut record = read_record(ws);
     let mut states = BTreeMap::new();
     let mut steps = Vec::new();
     for repo in &order {
@@ -136,13 +172,18 @@ pub fn test(ws: &Workspace, seeds: &[String], dry_run: bool, force: bool) -> Res
             .unwrap_or_default();
         let linkage = format!("{linked} {python_path:?}");
         let fingerprint = fingerprint(ws, repo, command.as_deref(), &linkage, &edges, &mut states)?;
-        let passed_before = !force && command.is_some() && passed.get(repo) == Some(&fingerprint);
+        let seen = |runs: &BTreeMap<String, String>| {
+            command.is_some() && runs.get(repo) == Some(&fingerprint)
+        };
+        let passed_before = !options.force && seen(&record.passed);
+        let failed_before = options.skip_known_failures && seen(&record.failed);
         steps.push(Step {
             repo,
             why,
             command,
             fingerprint,
             passed_before,
+            failed_before,
             python_path,
         });
     }
@@ -157,43 +198,56 @@ pub fn test(ws: &Workspace, seeds: &[String], dry_run: bool, force: bool) -> Res
             [step.repo.to_string(), step.why.clone(), runs.to_string()]
         })
         .collect();
-    print_table(["repo", "why", "runs"], &rows);
+    if !options.quiet {
+        print_table(["repo", "why", "runs"], &rows);
+    }
     for note in &notes {
         println!("{note}");
     }
     let anything_to_run = steps
         .iter()
-        .any(|step| step.command.is_some() && !step.passed_before);
+        .any(|step| step.command.is_some() && !step.passed_before && !step.failed_before);
     let link_for_run = needs_link && !links::is_linked(ws) && anything_to_run;
-    if dry_run {
+    if options.dry_run {
         if link_for_run {
             println!("local linking would be turned on for the run");
         }
-        return Ok(true);
+        return Ok(Outcome::Passed);
     }
 
-    if link_for_run {
+    if link_for_run && options.quiet {
+        links::write_link_config(ws)?;
+    } else if link_for_run {
         println!();
         links::link(ws)?;
     }
-    let results = run(ws, &steps);
-    if link_for_run {
+    let results = run(ws, &steps, options.quiet);
+    if link_for_run && options.quiet {
+        links::remove_link_config(ws)?;
+    } else if link_for_run {
         links::unlink(ws)?;
     }
     let results = results?;
+    let mut outcome = Outcome::Passed;
     for (step, [_, result]) in steps.iter().zip(&results) {
+        let (repo, fingerprint) = (step.repo.to_string(), step.fingerprint.clone());
         if result == "passed" {
-            passed.insert(step.repo.to_string(), step.fingerprint.clone());
+            record.failed.remove(&repo);
+            record.passed.insert(repo, fingerprint);
+        } else if step.failed_before {
+            if outcome == Outcome::Passed {
+                outcome = Outcome::FailedAsBefore;
+            }
         } else if result.starts_with("FAILED") {
-            passed.remove(step.repo);
+            record.passed.remove(&repo);
+            record.failed.insert(repo, fingerprint);
+            outcome = Outcome::Failed;
         }
     }
-    write_passed(ws, &passed)?;
+    write_record(ws, &record)?;
     println!();
     print_table(["repo", "result"], &results);
-    Ok(results
-        .iter()
-        .all(|[_, result]| !result.starts_with("FAILED")))
+    Ok(outcome)
 }
 
 /// Repos whose checkout differs from upstream, with what differs.
@@ -267,18 +321,18 @@ fn test_command(ws: &Workspace, repo: &str) -> Result<Option<String>> {
     Ok(detect::detect(&mut tree, repo, spec).test)
 }
 
-fn read_passed(ws: &Workspace) -> BTreeMap<String, String> {
+fn read_record(ws: &Workspace) -> Record {
     // A missing or damaged record only costs a rerun.
-    fs::read_to_string(ws.root.join(PASSED))
+    fs::read_to_string(ws.root.join(RECORD))
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default()
 }
 
-fn write_passed(ws: &Workspace, passed: &BTreeMap<String, String>) -> Result<()> {
-    let path = ws.root.join(PASSED);
+fn write_record(ws: &Workspace, record: &Record) -> Result<()> {
+    let path = ws.root.join(RECORD);
     fs::create_dir_all(ws.root.join(".monolit"))?;
-    fs::write(&path, serde_json::to_string_pretty(passed)? + "\n")
+    fs::write(&path, serde_json::to_string_pretty(record)? + "\n")
         .with_context(|| format!("cannot write {}", path.display()))
 }
 
@@ -384,33 +438,64 @@ fn python_path_value(ws: &Workspace, dirs: &[String]) -> Result<std::ffi::OsStri
 }
 
 /// Run each step's command in its repo. One failing does not stop the rest.
-fn run(ws: &Workspace, steps: &[Step]) -> Result<Vec<[String; 2]>> {
+/// A quiet run sends each command's output to a log file and prints only the
+/// end of what failed, so a passing run costs a reader almost nothing.
+fn run(ws: &Workspace, steps: &[Step], quiet: bool) -> Result<Vec<[String; 2]>> {
     let mut results = Vec::new();
     for step in steps {
         let repo = step.repo;
         let result = match &step.command {
             None => "skipped".to_string(),
             Some(_) if step.passed_before => "passed already in this state".to_string(),
+            Some(_) if step.failed_before => "FAILED already in this state".to_string(),
             Some(command) => {
-                println!("\n== {repo}: {command} ==");
                 let mut shell = Command::new("sh");
                 shell.args(["-c", command]).current_dir(ws.root.join(repo));
                 if !step.python_path.is_empty() {
                     shell.env("PYTHONPATH", python_path_value(ws, &step.python_path)?);
                 }
+                let log = ws.root.join(LOGS).join(format!("{repo}.log"));
+                if quiet {
+                    fs::create_dir_all(ws.root.join(LOGS))?;
+                    let file = fs::File::create(&log)
+                        .with_context(|| format!("cannot write {}", log.display()))?;
+                    shell.stdout(file.try_clone()?).stderr(file);
+                } else {
+                    println!("\n== {repo}: {command} ==");
+                }
                 let status = shell
                     .status()
                     .with_context(|| format!("cannot run {command:?} in {repo}"))?;
-                match status.code() {
+                let result = match status.code() {
                     Some(0) => "passed".to_string(),
                     Some(code) => format!("FAILED (exit {code})"),
                     None => "FAILED (killed by a signal)".to_string(),
+                };
+                if quiet && result != "passed" {
+                    print_failure_tail(repo, command, &log);
                 }
+                result
             }
         };
         results.push([repo.to_string(), result]);
     }
     Ok(results)
+}
+
+fn print_failure_tail(repo: &str, command: &str, log: &Path) {
+    let output = fs::read(log).unwrap_or_default();
+    let output = String::from_utf8_lossy(&output);
+    let lines: Vec<&str> = output.lines().collect();
+    let tail = &lines[lines.len().saturating_sub(FAILURE_TAIL_LINES)..];
+    println!(
+        "\n== {repo}: {command} failed; last {} of {} line(s), all in {} ==",
+        tail.len(),
+        lines.len(),
+        log.display()
+    );
+    for line in tail {
+        println!("{line}");
+    }
 }
 
 #[cfg(test)]

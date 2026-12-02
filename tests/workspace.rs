@@ -1879,13 +1879,13 @@ fn hook_install_adds_an_async_session_start_sync_and_remove_takes_it_out() {
 
     let removed = monolit(&fixture.ws, &["hook", "remove"]);
     assert!(
-        removed.starts_with("removed the session-start sync from "),
+        removed.starts_with("removed monolit's hooks from "),
         "{removed}"
     );
     assert_eq!(hook_settings(&fixture), json!({}));
     assert_eq!(
         monolit(&fixture.ws, &["hook", "remove"]),
-        "no session-start sync for this workspace\n"
+        "no monolit hooks in this workspace\n"
     );
 }
 
@@ -1940,4 +1940,107 @@ fn hook_install_refuses_settings_it_cannot_read_without_changing_them() {
         stderr_of(&output)
     );
     assert_eq!(fixture.read(".claude/settings.json"), "{ not json");
+}
+
+// ---- quiet tests and the after-turn hook ----
+
+#[test]
+fn a_quiet_test_run_prints_only_the_end_of_what_failed() {
+    let fixture = Fixture::synced();
+    set_test_commands(
+        &fixture,
+        &[
+            ("shared-lib", "echo plenty of passing output"),
+            (
+                "backend",
+                "seq 1 100; echo the assertion that failed; exit 1",
+            ),
+        ],
+    );
+    commit(&fixture.clone_dir("shared-lib"), "NOTES.md", "a change\n");
+
+    let output = monolit_output(&fixture.ws, &["test", "--quiet"]);
+    assert!(!output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let log = fixture.ws.join(".monolit/test-logs/backend.log");
+    assert!(!stdout.contains("plenty of passing output"), "{stdout}");
+    assert!(
+        stdout.contains(&format!(
+            "== backend: seq 1 100; echo the assertion that failed; exit 1 failed; last 40 of 101 line(s), all in {} ==\n62\n",
+            log.display()
+        )),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("\n61\n"), "{stdout}");
+    assert!(
+        stdout.ends_with(
+            "the assertion that failed\n\nrepo        result\nshared-lib  passed\nbackend     FAILED (exit 1)\n"
+        ),
+        "{stdout}"
+    );
+    assert!(fs::read_to_string(log).unwrap().starts_with("1\n2\n"));
+    assert_eq!(
+        fixture.read(".monolit/test-logs/shared-lib.log"),
+        "plenty of passing output\n"
+    );
+}
+
+#[test]
+fn the_after_turn_hook_blocks_once_for_each_new_failure() {
+    let fixture = Fixture::synced();
+    monolit(&fixture.ws, &["hook", "install", "--test"]);
+    let settings = hook_settings(&fixture);
+    assert_eq!(
+        settings["hooks"]["SessionStart"].as_array().unwrap().len(),
+        1
+    );
+    let stop = settings["hooks"]["Stop"].as_array().unwrap();
+    assert_eq!(stop.len(), 1, "{settings}");
+    let command = stop[0]["hooks"][0]["command"].as_str().unwrap();
+    assert!(command.ends_with(" hook check 1>&2"), "{command}");
+    let check = || {
+        let elsewhere = tempfile::tempdir().unwrap();
+        run(Command::new("sh")
+            .args(["-c", command])
+            .current_dir(elsewhere.path()))
+    };
+
+    // Nothing changed: Claude may stop.
+    assert_eq!(check().status.code(), Some(0));
+
+    // A failure blocks the stop, and the reason goes to stderr for Claude to read.
+    set_test_commands(&fixture, &[("backend", "echo broken; exit 1")]);
+    fs::write(fixture.clone_dir("backend").join("new.rs"), "// new\n").unwrap();
+    let blocked = check();
+    assert_eq!(blocked.status.code(), Some(2));
+    assert!(blocked.stdout.is_empty());
+    let reason = stderr_of(&blocked);
+    assert!(reason.contains("\nbroken\n"), "{reason}");
+    assert!(reason.contains("backend  FAILED (exit 1)"), "{reason}");
+    assert!(
+        reason.ends_with("Fix them, or tell the user why they cannot be fixed now.\n"),
+        "{reason}"
+    );
+
+    // The same failure with nothing changed is neither rerun nor reported again.
+    fs::remove_file(fixture.ws.join(".monolit/test-logs/backend.log")).unwrap();
+    assert_eq!(check().status.code(), Some(0));
+    assert!(!fixture.ws.join(".monolit/test-logs/backend.log").exists());
+
+    // Another edit that still fails blocks again; a fix lets Claude stop.
+    fs::write(fixture.clone_dir("backend").join("new.rs"), "// newer\n").unwrap();
+    assert_eq!(check().status.code(), Some(2));
+    let manifest = fixture.read("monolit.toml");
+    fs::write(
+        fixture.ws.join("monolit.toml"),
+        manifest.replace("echo broken; exit 1", "true"),
+    )
+    .unwrap();
+    assert_eq!(check().status.code(), Some(0));
+
+    // Installing without --test takes the after-turn hook out again.
+    monolit(&fixture.ws, &["hook", "install"]);
+    assert!(hook_settings(&fixture)["hooks"].get("Stop").is_none());
+    monolit(&fixture.ws, &["hook", "remove"]);
+    assert_eq!(hook_settings(&fixture), json!({}));
 }

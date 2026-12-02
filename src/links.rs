@@ -707,13 +707,37 @@ pub fn is_linked(ws: &Workspace) -> bool {
 /// in, so a `[patch]` table at the workspace root redirects the dependency for
 /// every repo beneath it, and nothing inside any repo has to change.
 pub fn link(ws: &Workspace) -> Result<()> {
+    let links = write_link_config(ws)?;
+    if links.is_empty() {
+        println!("no Rust dependency between repos in this workspace; nothing to link");
+        return Ok(());
+    }
+    let rows: Vec<[String; 3]> = links
+        .iter()
+        .map(|link| {
+            [
+                link.consumer.clone(),
+                link.dependency.name.clone(),
+                format!("{}/", link.producer_path),
+            ]
+        })
+        .collect();
+    print_table(["repo", "now builds", "from"], &rows);
+    println!(
+        "while linked, a consumer's Cargo.lock records the local path; do not commit that change"
+    );
+    Ok(())
+}
+
+/// Write the Cargo config that links Rust consumers to the sibling clones, saying
+/// nothing. Returns the links it covers; with none, nothing is written.
+pub fn write_link_config(ws: &Workspace) -> Result<Vec<Link>> {
     let links: Vec<Link> = detect(ws)?
         .into_iter()
         .filter(|link| link.dependency.ecosystem == Ecosystem::Cargo)
         .collect();
     if links.is_empty() {
-        println!("no Rust dependency between repos in this workspace; nothing to link");
-        return Ok(());
+        return Ok(links);
     }
     let path = cargo_config(ws);
     if path.exists() && !is_linked(ws) {
@@ -750,22 +774,7 @@ pub fn link(ws: &Workspace) -> Result<()> {
     )?;
     fs::write(&path, config).with_context(|| format!("cannot write {}", path.display()))?;
     manifest::ensure_ignored(&ws.root, &[".cargo/".to_string()])?;
-
-    let rows: Vec<[String; 3]> = links
-        .iter()
-        .map(|link| {
-            [
-                link.consumer.clone(),
-                link.dependency.name.clone(),
-                format!("{}/", link.producer_path),
-            ]
-        })
-        .collect();
-    print_table(["repo", "now builds", "from"], &rows);
-    println!(
-        "while linked, a consumer's Cargo.lock records the local path; do not commit that change"
-    );
-    Ok(())
+    Ok(links)
 }
 
 pub fn unlink(ws: &Workspace) -> Result<()> {
@@ -773,10 +782,16 @@ pub fn unlink(ws: &Workspace) -> Result<()> {
         println!("local linking is not on");
         return Ok(());
     }
+    remove_link_config(ws)?;
+    println!("local linking is off: consumers build against the versions they declare");
+    Ok(())
+}
+
+/// Remove the Cargo config `write_link_config` wrote, saying nothing.
+pub fn remove_link_config(ws: &Workspace) -> Result<()> {
     fs::remove_file(cargo_config(ws))?;
     // Leave `.cargo/` in place if the user keeps other files there.
     let _ = fs::remove_dir(ws.root.join(".cargo"));
-    println!("local linking is off: consumers build against the versions they declare");
     Ok(())
 }
 

@@ -49,11 +49,11 @@ existing top-level git repo is kept; otherwise one is created. Inside a clone,
 | `sync [--rebase] [--no-map] [--commit]` | Clone or fetch every repo, fast-forward what is safe, write the lock, refresh the map. |
 | `status` | Each repo's branch, distance from upstream and uncommitted changes. No fetch. |
 | `schedule install [--every MIN]` / `status` / `remove` | Sync on a timer in the background (macOS). |
-| `hook install` / `remove` | Sync in the background when a Claude Code session starts. |
+| `hook install [--test]` / `remove` | Sync when a Claude Code session starts; with `--test`, test after every turn. |
 | `map` | Regenerate the code map from the lock. |
 | `find <name>` | File, line and signature of matching definitions, across all repos. |
 | `deps` | Which repos depend on which, and how far each git pin is behind. |
-| `test [--dry-run] [--force] [repo...]` | Test the repos a local change can reach, skipping what already passed. |
+| `test [--dry-run] [--force] [--quiet] [repo...]` | Test the repos a local change can reach, skipping what already passed. |
 | `link` / `unlink` | Make Rust consumers build against the sibling clones, and undo it. |
 | `artifact check` / `update` | Compare, or regenerate, copies of files one repo generates for others. |
 | `feature start <name> <repo>...` | Branch those repos and write a brief at `features/<name>.md`. |
@@ -80,7 +80,14 @@ repo needing one shows as `FAILED` in the log. macOS only.
 **On session start.** `monolit hook install` adds an async `SessionStart` hook
 to `.claude/settings.json`, leaving other settings alone. Same sync, same log.
 
-Both run the `monolit` binary that installed them; reinstall if it moves.
+**After every Claude turn.** `monolit hook install --test` also adds a `Stop`
+hook that runs `monolit test --quiet` when Claude finishes a turn. A new failure
+keeps the turn going and hands Claude the end of the failing output. The same
+failure with nothing changed since is not rerun or reported again, so Claude is
+never held in a turn it cannot finish. Passing states are cached, so a turn
+that changed nothing costs no test time.
+
+All of these run the `monolit` binary that installed them; reinstall if it moves.
 
 ## How the repos connect
 
@@ -110,6 +117,7 @@ monolit test --dry-run     # which repos would be tested, and why
 monolit test               # run them, producers first
 monolit test backend       # as if backend had changed
 monolit test --force       # rerun even what already passed
+monolit test --quiet       # print only the end of what failed
 ```
 
 - **Which repos.** Those with local commits or edits, plus every repo that
@@ -118,6 +126,9 @@ monolit test --force       # rerun even what already passed
   run: its test command, its content (git-ignored files excluded), and the
   content of everything it depends on. Use `--force` after changing something
   outside the repos, such as a toolchain.
+- **Quiet.** `--quiet` keeps each repo's output in `.monolit/test-logs/` and
+  prints the last 40 lines of failures only, so a passing run costs an agent
+  almost no tokens.
 - **What runs.** Each repo's `test` command in `monolit.toml`, or the one its
   build files imply. A selective runner fits here, for example
   `test = "uv run pytest --testmon"`.

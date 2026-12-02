@@ -6,12 +6,14 @@
 
 use std::fs;
 use std::path::Path;
+use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
 use crate::manifest::Workspace;
 use crate::schedule::{LOG, NO_PROMPT_ENV};
+use crate::testing::{self, Options, Outcome};
 
 const SETTINGS: &str = ".claude/settings.json";
 /// Fresh sessions and resumed ones; `/clear` and compaction do not need another fetch.
@@ -19,6 +21,10 @@ const MATCHER: &str = "startup|resume";
 /// What every command monolit writes contains; it is how `install` and `remove`
 /// recognise their own entry without adding fields Claude Code might reject.
 const MARKER: &str = "schedule run";
+/// The same, for the after-turn test hook.
+const CHECK_MARKER: &str = "hook check";
+/// The events monolit writes hooks for.
+const EVENTS: [&str; 2] = ["SessionStart", "Stop"];
 
 /// Quote for `sh`.
 fn quote(text: &str) -> String {
@@ -46,10 +52,20 @@ fn entry(command: &str) -> Value {
     })
 }
 
+/// Run the tests after a turn. Exit status 2 is what tells Claude Code to keep
+/// the turn going, and it hands stderr to the model as the reason.
+fn check_command(root: &Path, exe: &Path) -> String {
+    format!(
+        "cd {} && {} {CHECK_MARKER} 1>&2",
+        quote(&root.to_string_lossy()),
+        quote(&exe.to_string_lossy())
+    )
+}
+
 fn is_ours(handler: &Value) -> bool {
-    handler["command"]
-        .as_str()
-        .is_some_and(|command| command.contains(MARKER) && command.contains(LOG))
+    handler["command"].as_str().is_some_and(|command| {
+        (command.contains(MARKER) && command.contains(LOG)) || command.contains(CHECK_MARKER)
+    })
 }
 
 fn read_settings(path: &Path) -> Result<Value> {
@@ -69,15 +85,44 @@ fn write_settings(path: &Path, settings: &Value) -> Result<()> {
     fs::write(path, text + "\n").with_context(|| format!("cannot write {}", path.display()))
 }
 
-/// The SessionStart matcher groups, if the file has any.
-fn session_start(settings: &mut Value) -> Result<Option<&mut Vec<Value>>> {
-    let Some(hooks) = settings.get_mut("hooks") else {
-        return Ok(None);
+/// The matcher groups of `event`, created if absent.
+fn groups<'a>(settings: &'a mut Value, event: &str) -> Result<&'a mut Vec<Value>> {
+    let Some(root) = settings.as_object_mut() else {
+        bail!("{SETTINGS} is not a JSON object; fix it first");
     };
-    match hooks.get_mut("SessionStart") {
-        None => Ok(None),
-        Some(Value::Array(groups)) => Ok(Some(groups)),
-        Some(_) => bail!("`hooks.SessionStart` in {SETTINGS} is not a list; fix it first"),
+    let Some(hooks) = root
+        .entry("hooks")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+    else {
+        bail!("`hooks` in {SETTINGS} is not an object; fix it first");
+    };
+    match hooks.entry(event).or_insert_with(|| json!([])) {
+        Value::Array(groups) => Ok(groups),
+        _ => bail!("`hooks.{event}` in {SETTINGS} is not a list; fix it first"),
+    }
+}
+
+/// Remove what `groups` and removing handlers left empty, but never a key that
+/// was empty before monolit touched the file.
+fn tidy(settings: &mut Value, untouched: &Value) {
+    let Some(hooks) = settings.get_mut("hooks").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for event in EVENTS {
+        let emptied = hooks
+            .get(event)
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty);
+        if emptied && untouched["hooks"].get(event) != hooks.get(event) {
+            hooks.remove(event);
+        }
+    }
+    if hooks.is_empty()
+        && untouched.get("hooks") != Some(&json!({}))
+        && let Some(root) = settings.as_object_mut()
+    {
+        root.remove("hooks");
     }
 }
 
@@ -97,68 +142,75 @@ fn remove_ours(groups: &mut Vec<Value>) -> bool {
     removed
 }
 
-/// Add the session-start sync, replacing an earlier copy of it.
-pub fn install(ws: &Workspace) -> Result<()> {
+/// Add the session-start sync, and with `test` the after-turn test run,
+/// replacing earlier copies of either.
+pub fn install(ws: &Workspace, test: bool) -> Result<()> {
     let exe = std::env::current_exe().context("cannot tell where monolit is installed")?;
     let path = ws.root.join(SETTINGS);
     let mut settings = read_settings(&path)?;
-    let Some(root) = settings.as_object_mut() else {
-        bail!("{} is not a JSON object; fix it first", path.display());
-    };
-    if let Some(Value::Array(groups)) = root
-        .get_mut("hooks")
-        .and_then(|h| h.get_mut("SessionStart"))
-    {
-        remove_ours(groups);
+    let untouched = settings.clone();
+    for event in EVENTS {
+        remove_ours(groups(&mut settings, event)?);
     }
-    let Some(hooks) = root
-        .entry("hooks")
-        .or_insert_with(|| json!({}))
-        .as_object_mut()
-    else {
-        bail!(
-            "`hooks` in {} is not an object; fix it first",
-            path.display()
-        );
-    };
-    let Some(groups) = hooks
-        .entry("SessionStart")
-        .or_insert_with(|| json!([]))
-        .as_array_mut()
-    else {
-        bail!("`hooks.SessionStart` in {SETTINGS} is not a list; fix it first");
-    };
-    groups.push(entry(&command(&ws.root, &exe)));
+    groups(&mut settings, "SessionStart")?.push(entry(&command(&ws.root, &exe)));
+    if test {
+        groups(&mut settings, "Stop")?.push(json!({
+            "hooks": [{ "type": "command", "command": check_command(&ws.root, &exe) }],
+        }));
+    }
+    tidy(&mut settings, &untouched);
     write_settings(&path, &settings)?;
 
     println!("installed a session-start sync in {}", path.display());
     println!("each new or resumed session runs `monolit sync` in the background");
+    if test {
+        println!(
+            "each time Claude finishes a turn, `monolit test` runs and failures go back to it"
+        );
+    }
     println!("log: {}", ws.root.join(LOG).display());
     println!("runs {}", exe.display());
     Ok(())
 }
 
-/// Remove the entry `install` added; everything else in the file stays.
+/// Remove the entries `install` added; everything else in the file stays.
 pub fn remove(ws: &Workspace) -> Result<()> {
     let path = ws.root.join(SETTINGS);
     let mut settings = read_settings(&path)?;
-    let removed = session_start(&mut settings)?.is_some_and(remove_ours);
+    let untouched = settings.clone();
+    let mut removed = false;
+    for event in EVENTS {
+        removed |= remove_ours(groups(&mut settings, event)?);
+    }
     if !removed {
-        println!("no session-start sync for this workspace");
+        println!("no monolit hooks in this workspace");
         return Ok(());
     }
-    // Tidy up what removing left empty, but never touch keys we did not add.
-    if let Some(hooks) = settings.get_mut("hooks").and_then(Value::as_object_mut) {
-        if hooks["SessionStart"].as_array().is_some_and(Vec::is_empty) {
-            hooks.remove("SessionStart");
-        }
-        if hooks.is_empty() {
-            settings.as_object_mut().expect("has hooks").remove("hooks");
-        }
-    }
+    tidy(&mut settings, &untouched);
     write_settings(&path, &settings)?;
-    println!("removed the session-start sync from {}", path.display());
+    println!("removed monolit's hooks from {}", path.display());
     Ok(())
+}
+
+/// What the after-turn hook runs. A failure blocks the stop once per state:
+/// tests that already failed with nothing changed since are neither rerun nor
+/// reported again, so Claude is never held in a turn it cannot finish.
+pub fn check(ws: &Workspace) -> Result<ExitCode> {
+    let options = Options {
+        quiet: true,
+        skip_known_failures: true,
+        ..Options::default()
+    };
+    Ok(match testing::test(ws, &[], &options)? {
+        Outcome::Failed => {
+            println!(
+                "\nmonolit ran the tests of the repos this change reaches and some failed. \
+                 Fix them, or tell the user why they cannot be fixed now."
+            );
+            ExitCode::from(2)
+        }
+        Outcome::Passed | Outcome::FailedAsBefore => ExitCode::SUCCESS,
+    })
 }
 
 #[cfg(test)]
