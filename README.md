@@ -211,8 +211,29 @@ you already know.
 
 ## Roadmap
 
-1. Local linking beyond Rust: Python, JavaScript and C++.
-2. Moving a git pin once the producer's pull request has merged.
-3. Being told when a pull request merges, rather than asking with
-   `feature status`.
-4. Running only the tests of the repos a change touches, and their consumers.
+Next, in this order:
+
+1. **Scheduled sync**, so clones do not go stale. A `monolit schedule` command
+   installs and removes a recurring job that runs the ordinary safe sync (no
+   rebase, in-flight work untouched) and logs to `.monolit/`. On macOS it
+   should be a launchd agent rather than cron: a cron job cannot reach the
+   SSH agent, so fetches fail. It needs a lock so a scheduled and a manual
+   sync cannot overlap, and it must fail rather than wait on a credential
+   prompt. A Claude Code session-start hook that syncs is a possible
+   companion.
+2. **Smart testing**, so a change does not mean testing everything.
+   `monolit test` finds the repos with local commits or edits, adds the repos
+   that depend on them (the graph `monolit deps` already builds, plus artifact
+   copies), and runs only those test commands, producers first, with a
+   `--dry-run` that shows the plan. In Cargo workspaces it can narrow to the
+   crates touched and their dependents. A consumer only sees a change when it
+   is linked to the local producer, so the run turns Rust linking on and flags
+   consumers it cannot link.
+
+Later:
+
+- Local linking beyond Rust: Python, JavaScript and C++.
+- Moving a git pin once the producer's pull request has merged.
+- Being told when a pull request merges, rather than asking with
+  `feature status`.
+- Committing `monolit.lock` as part of a sync.
