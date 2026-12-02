@@ -1,5 +1,6 @@
 //! `monolit sync` and `monolit status`: keeping every clone current with its upstream.
 
+use std::fs::{self, File, TryLockError};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -11,6 +12,7 @@ use crate::manifest::{self, LockEntry, RepoSpec, Workspace};
 /// Clone or fetch every repo and record the upstream commits in the lock.
 /// One repo failing does not stop the others; returns whether all succeeded.
 pub fn sync(ws: &Workspace, rebase: bool) -> Result<bool> {
+    let _lock = lock_workspace(&ws.root)?;
     // Also repairs workspaces whose repos were added to the manifest by hand,
     // or by a version that left the clones invisible to search tools.
     let names: Vec<String> = ws.manifest.repos.keys().cloned().collect();
@@ -37,6 +39,24 @@ pub fn sync(ws: &Workspace, rebase: bool) -> Result<bool> {
     ws.write_lock(&lock)?;
     print_table(["repo", "upstream", "result"], &rows);
     Ok(all_ok)
+}
+
+/// Hold the workspace's sync lock until the returned file is dropped, so a
+/// scheduled and a manual sync cannot overlap. The operating system releases
+/// it if the process dies, so a crash never leaves the workspace locked.
+fn lock_workspace(root: &Path) -> Result<File> {
+    let path = root.join(".monolit/sync.lock");
+    fs::create_dir_all(root.join(".monolit"))?;
+    let file = File::create(&path).with_context(|| format!("cannot open {}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => {
+            bail!("another sync is running in this workspace; try again when it finishes")
+        }
+        Err(TryLockError::Error(error)) => {
+            Err(error).with_context(|| format!("cannot lock {}", path.display()))
+        }
+    }
 }
 
 fn sync_repo(

@@ -45,6 +45,7 @@ monolit sync                      # clone, record commits in monolit.lock, gener
 | `monolit add <url> [--name N] [--branch B]` | Register a repo and git-ignore its directory. |
 | `monolit sync [--rebase] [--no-map]` | Clone or fetch every repo, fast-forward what is safe, write `monolit.lock`, refresh the map. |
 | `monolit status` | Each repo's branch, distance from upstream and uncommitted changes, without fetching. |
+| `monolit schedule install [--every MINUTES]` / `status` / `remove` | Run `monolit sync` on a timer in the background (macOS). |
 | `monolit map` | Regenerate the code map from the commits in `monolit.lock`. |
 | `monolit find <name>` | File, line and signature of every definition matching a name, across all repos. |
 | `monolit feature start <name> <repo>...` | Create the feature's branch in those repos and a brief at `features/<name>.md`. |
@@ -65,6 +66,29 @@ monolit sync                      # clone, record commits in monolit.lock, gener
   rebased.
 - One unreachable repo does not stop the others; the command exits non-zero and
   that repo keeps its last locked commit.
+- Two syncs never overlap in one workspace: the second fails at once rather
+  than wait.
+
+### Keeping clones current without thinking about it
+
+```sh
+monolit schedule install            # sync now, then every 60 minutes
+monolit schedule install --every 15 # change the interval
+monolit schedule status             # is it installed, and what did the last run log
+monolit schedule remove
+```
+
+The scheduled run is the plain `monolit sync`: it never rebases and leaves
+in-flight work alone. Output is appended to `.monolit/sync.log`, which is
+emptied when it passes 1 MiB.
+
+On macOS the job is a launchd agent in `~/Library/LaunchAgents`, not a cron
+entry, because a cron job cannot reach the SSH agent. It runs with the `PATH`
+of the shell that installed it, and with git and ssh set to fail rather than
+wait on a credential prompt, so a repo whose credentials are not available
+unattended shows as `FAILED` in the log. It runs the `monolit` binary that
+installed it; reinstall the schedule if that binary moves. Other platforms are
+not supported yet.
 
 ## Features: one change across several repos
 
@@ -211,17 +235,9 @@ you already know.
 
 ## Roadmap
 
-Next, in this order:
+Next:
 
-1. **Scheduled sync**, so clones do not go stale. A `monolit schedule` command
-   installs and removes a recurring job that runs the ordinary safe sync (no
-   rebase, in-flight work untouched) and logs to `.monolit/`. On macOS it
-   should be a launchd agent rather than cron: a cron job cannot reach the
-   SSH agent, so fetches fail. It needs a lock so a scheduled and a manual
-   sync cannot overlap, and it must fail rather than wait on a credential
-   prompt. A Claude Code session-start hook that syncs is a possible
-   companion.
-2. **Smart testing**, so a change does not mean testing everything.
+1. **Smart testing**, so a change does not mean testing everything.
    `monolit test` finds the repos with local commits or edits, adds the repos
    that depend on them (the graph `monolit deps` already builds, plus artifact
    copies), and runs only those test commands, producers first, with a
@@ -237,3 +253,4 @@ Later:
 - Being told when a pull request merges, rather than asking with
   `feature status`.
 - Committing `monolit.lock` as part of a sync.
+- Scheduled sync on Linux, and a Claude Code session-start hook that syncs.

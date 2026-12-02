@@ -12,6 +12,7 @@ mod git;
 mod links;
 mod manifest;
 mod map;
+mod schedule;
 mod symbols;
 mod sync;
 
@@ -59,6 +60,11 @@ enum Command {
     },
     /// Show each repo's branch and distance from upstream, without fetching
     Status,
+    /// Run `sync` on a timer in the background, so clones do not go stale
+    Schedule {
+        #[command(subcommand)]
+        command: ScheduleCommand,
+    },
     /// Regenerate the code map from the commits in monolit.lock
     Map {
         /// Leave the listing of files and definitions out of the per-repo maps
@@ -86,6 +92,23 @@ enum Command {
         #[command(subcommand)]
         command: ArtifactCommand,
     },
+}
+
+#[derive(Subcommand)]
+enum ScheduleCommand {
+    /// Install the recurring sync for this workspace, replacing any earlier one
+    Install {
+        /// Minutes between syncs
+        #[arg(long, default_value_t = 60)]
+        every: u32,
+    },
+    /// Remove the recurring sync; its log is kept
+    Remove,
+    /// Show whether a recurring sync is installed and what its last run logged
+    Status,
+    /// What the installed job runs: a sync that marks its start in the log
+    #[command(hide = true)]
+    Run,
 }
 
 #[derive(Subcommand)]
@@ -150,13 +173,18 @@ fn run(command: Command) -> Result<ExitCode> {
             println!("added {name}; run `monolit sync` to clone it");
         }
         Command::Sync { rebase, no_map } => {
+            return run_sync(&Workspace::discover()?, rebase, no_map);
+        }
+        Command::Schedule { command } => {
             let ws = Workspace::discover()?;
-            let all_synced = sync::sync(&ws, rebase)?;
-            if !no_map {
-                map::map(&ws, true)?;
-            }
-            if !all_synced {
-                return Ok(ExitCode::FAILURE);
+            match command {
+                ScheduleCommand::Install { every } => schedule::install(&ws, every)?,
+                ScheduleCommand::Remove => schedule::remove(&ws)?,
+                ScheduleCommand::Status => schedule::status(&ws)?,
+                ScheduleCommand::Run => {
+                    schedule::begin_run(&ws)?;
+                    return run_sync(&ws, false, false);
+                }
             }
         }
         Command::Status => sync::status(&Workspace::discover()?)?,
@@ -177,6 +205,18 @@ fn run(command: Command) -> Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn run_sync(ws: &Workspace, rebase: bool, no_map: bool) -> Result<ExitCode> {
+    let all_synced = sync::sync(ws, rebase)?;
+    if !no_map {
+        map::map(ws, true)?;
+    }
+    Ok(if all_synced {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }
 
 fn run_feature(ws: &Workspace, command: FeatureCommand) -> Result<()> {

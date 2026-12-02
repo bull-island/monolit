@@ -20,6 +20,7 @@ If `cargo` is not found, run `source "$HOME/.cargo/env"` first.
 - `src/manifest.rs` `monolit.toml`, `monolit.lock`, ignore files
 - `src/git.rs` wrappers over the `git` command line
 - `src/sync.rs` `sync` and `status`
+- `src/schedule.rs` `schedule ...`: the launchd agent that runs `sync` on a timer
 - `src/symbols.rs`, `src/detect.rs`, `src/map.rs` the code map and `find`
 - `src/forge.rs`, `src/feature.rs` pull requests through `gh`, and `feature ...`
 - `src/links.rs`, `src/artifact.rs` `deps`, `link`, `unlink`, `artifact ...`

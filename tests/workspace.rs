@@ -493,6 +493,146 @@ fn status_describes_each_checkout_without_fetching() {
     );
 }
 
+// ---- schedule ----
+
+#[test]
+fn a_second_sync_fails_rather_than_overlap_one_in_progress() {
+    let fixture = Fixture::synced();
+    let lock = fs::File::create(fixture.ws.join(".monolit/sync.lock")).unwrap();
+    lock.lock().unwrap();
+
+    let output = monolit_output(&fixture.ws, &["sync"]);
+    assert!(!output.status.success());
+    assert!(
+        stderr_of(&output).contains("another sync is running in this workspace"),
+        "{}",
+        stderr_of(&output)
+    );
+
+    drop(lock);
+    monolit(&fixture.ws, &["sync"]);
+}
+
+#[test]
+fn a_scheduled_run_marks_its_start_and_keeps_the_log_bounded() {
+    let fixture = Fixture::synced();
+    let log = fixture.ws.join(".monolit/sync.log");
+    fs::write(&log, "x".repeat((1 << 20) + 1)).unwrap();
+
+    let output = monolit(&fixture.ws, &["schedule", "run"]);
+    assert!(output.starts_with("== sync at 20"), "{output}");
+    assert!(row(&output, "backend").ends_with("up to date"), "{output}");
+    assert_eq!(fs::metadata(&log).unwrap().len(), 0);
+}
+
+/// Run `monolit schedule ...` with a home directory of its own and a stand-in
+/// `launchctl` that only records how it was called.
+#[cfg(target_os = "macos")]
+fn schedule(fixture: &Fixture, home: &Path, args: &[&str]) -> String {
+    let launchctl = fixture.bin.join("launchctl");
+    let script = format!(
+        "#!/bin/sh\necho \"$@\" >> {}/launchctl.log\n",
+        home.display()
+    );
+    fs::write(&launchctl, script).unwrap();
+    fs::set_permissions(&launchctl, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        fixture.bin.display(),
+        std::env::var("PATH").unwrap()
+    );
+    let output = run(Command::new(env!("CARGO_BIN_EXE_monolit"))
+        .current_dir(&fixture.ws)
+        .arg("schedule")
+        .args(args)
+        .env("PATH", path)
+        .env("HOME", home)
+        .env(
+            "SSH_AUTH_SOCK",
+            "/private/tmp/com.apple.launchd.x/Listeners",
+        ));
+    stdout_of(output, &format!("monolit schedule {args:?}"))
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn schedule_installs_reports_and_removes_a_launchd_agent() {
+    let fixture = Fixture::synced();
+    let home = fixture.bin.join("home");
+    fs::create_dir(&home).unwrap();
+    let calls = || fs::read_to_string(home.join("launchctl.log")).unwrap();
+    let agents = home.join("Library/LaunchAgents");
+
+    let output = schedule(&fixture, &home, &["status"]);
+    assert!(output.starts_with("no scheduled sync"), "{output}");
+
+    let output = schedule(&fixture, &home, &["install", "--every", "15"]);
+    assert!(
+        output.starts_with("scheduled `monolit sync` every 15 minute(s), starting now"),
+        "{output}"
+    );
+    let plists: Vec<PathBuf> = fs::read_dir(&agents)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    let [plist] = plists.as_slice() else {
+        panic!("expected one agent, found {plists:?}");
+    };
+    let label = plist.file_stem().unwrap().to_str().unwrap();
+    assert!(label.starts_with("dev.monolit.sync."), "{label}");
+    let text = fs::read_to_string(plist).unwrap();
+    for expected in [
+        format!("<string>{}</string>", env!("CARGO_BIN_EXE_monolit")),
+        "<string>schedule</string>\n        <string>run</string>".to_string(),
+        format!(
+            "<key>WorkingDirectory</key>\n    <string>{}</string>",
+            fixture.ws.display()
+        ),
+        "<key>StartInterval</key>\n    <integer>900</integer>".to_string(),
+        format!(
+            "<string>{}/.monolit/sync.log</string>",
+            fixture.ws.display()
+        ),
+        "<key>GIT_TERMINAL_PROMPT</key>\n        <string>0</string>".to_string(),
+        "<key>SSH_ASKPASS_REQUIRE</key>\n        <string>force</string>".to_string(),
+        "<key>PATH</key>".to_string(),
+    ] {
+        assert!(text.contains(&expected), "missing {expected:?} in:\n{text}");
+    }
+    assert!(
+        !text.contains("SSH_AUTH_SOCK"),
+        "the system agent's socket moves at every login:\n{text}"
+    );
+    let log = calls();
+    let lines: Vec<&str> = log.lines().collect();
+    assert!(lines[0].starts_with("bootout gui/"), "{log}");
+    assert!(lines[0].ends_with(label), "{log}");
+    assert!(lines[1].starts_with("bootstrap gui/"), "{log}");
+    assert!(lines[1].ends_with(plist.to_str().unwrap()), "{log}");
+
+    fs::write(
+        fixture.ws.join(".monolit/sync.log"),
+        "== sync at earlier ==\nold\n== sync at later ==\nnew\n",
+    )
+    .unwrap();
+    let output = schedule(&fixture, &home, &["status"]);
+    assert!(
+        output.starts_with("scheduled every 15 minute(s)"),
+        "{output}"
+    );
+    assert!(
+        output.ends_with("last run:\n== sync at later ==\nnew\n"),
+        "{output}"
+    );
+
+    let output = schedule(&fixture, &home, &["remove"]);
+    assert!(output.starts_with("removed the scheduled sync"), "{output}");
+    assert!(!plist.exists());
+    assert!(calls().lines().last().unwrap().starts_with("bootout gui/"));
+    let output = schedule(&fixture, &home, &["remove"]);
+    assert!(output.starts_with("no scheduled sync"), "{output}");
+}
+
 // ---- map and find ----
 
 #[test]
