@@ -1,0 +1,224 @@
+//! `monolit sync` and `monolit status`: keeping every clone current with its upstream.
+
+use std::path::Path;
+
+use anyhow::{Context, Result, bail};
+
+use crate::git::{self, git, git_ok};
+use crate::links;
+use crate::manifest::{LockEntry, RepoSpec, Workspace};
+
+/// Clone or fetch every repo and record the upstream commits in the lock.
+/// One repo failing does not stop the others; returns whether all succeeded.
+pub fn sync(ws: &Workspace, rebase: bool) -> Result<bool> {
+    let mut lock = ws.lock()?;
+    lock.repos
+        .retain(|name, _| ws.manifest.repos.contains_key(name));
+
+    let mut rows = Vec::new();
+    let mut all_ok = true;
+    for (name, spec) in &ws.manifest.repos {
+        match sync_repo(&ws.root, name, spec, rebase) {
+            Ok((entry, summary)) => {
+                rows.push([name.clone(), git::short(&entry.commit).to_string(), summary]);
+                lock.repos.insert(name.clone(), entry);
+            }
+            Err(error) => {
+                all_ok = false;
+                rows.push([name.clone(), "-".to_string(), format!("FAILED: {error:#}")]);
+            }
+        }
+    }
+    ws.write_lock(&lock)?;
+    print_table(["repo", "upstream", "result"], &rows);
+    Ok(all_ok)
+}
+
+fn sync_repo(
+    root: &Path,
+    name: &str,
+    spec: &RepoSpec,
+    rebase: bool,
+) -> Result<(LockEntry, String)> {
+    let dir = root.join(name);
+    let cloned = !dir.exists();
+    if cloned {
+        clone(root, name, spec)?;
+    } else if git::is_repo(&dir) {
+        git(&dir, &["fetch", "--prune", "--quiet", "origin"])?;
+    } else {
+        bail!("{name}/ exists but is not a git repository");
+    }
+
+    let branch = match &spec.branch {
+        Some(branch) => branch.clone(),
+        None => git::default_branch(&dir)?,
+    };
+    let upstream = format!("origin/{branch}");
+    let commit = git(
+        &dir,
+        &["rev-parse", "--verify", &format!("{upstream}^{{commit}}")],
+    )
+    .with_context(|| format!("origin has no branch {branch}"))?;
+    let summary = if cloned {
+        "cloned".to_string()
+    } else {
+        update_checkout(&dir, &branch, &upstream, rebase)?
+    };
+    Ok((LockEntry { branch, commit }, summary))
+}
+
+fn clone(root: &Path, name: &str, spec: &RepoSpec) -> Result<()> {
+    let mut args = vec!["clone", "--quiet"];
+    if let Some(branch) = &spec.branch {
+        args.extend(["--branch", branch]);
+    }
+    // `--` stops a hostile manifest URL from being read as a git option.
+    args.extend(["--", &spec.url, name]);
+    git(root, &args).map(drop)
+}
+
+/// Bring the working copy up to date with `upstream` where that is safe, and
+/// describe the result. Nothing here discards or rewrites local work unless
+/// `rebase` was asked for, and a rebase that conflicts is rolled back.
+fn update_checkout(dir: &Path, branch: &str, upstream: &str, rebase: bool) -> Result<String> {
+    let current = git::current_branch(dir);
+    let on_tracked = current.as_deref() == Some(branch);
+    if !on_tracked {
+        fast_forward_local_branch(dir, branch, upstream);
+    }
+
+    let (ahead, behind) = git::ahead_behind(dir, upstream)?;
+    let state = if behind == 0 {
+        match ahead {
+            0 => "up to date".to_string(),
+            _ => format!("up to date, {ahead} ahead of {upstream}"),
+        }
+    } else if on_tracked && ahead == 0 {
+        fast_forward(dir, upstream, behind)
+    } else if rebase && current.is_some() {
+        rebase_onto(dir, upstream, behind)?
+    } else {
+        format!("{behind} behind {upstream}, {ahead} ahead; `monolit sync --rebase` rebases it")
+    };
+
+    Ok(match current {
+        Some(_) if on_tracked => state,
+        Some(name) => format!("on {name}: {state}"),
+        None => format!("detached HEAD: {state}"),
+    })
+}
+
+fn fast_forward(dir: &Path, upstream: &str, behind: u32) -> String {
+    match git(dir, &["merge", "--ff-only", "--quiet", upstream]) {
+        Ok(_) => format!("fast-forwarded {behind} commit(s)"),
+        // Git refuses when the update would overwrite modified or untracked local files.
+        Err(_) => format!("{behind} behind {upstream}; local changes block the fast-forward"),
+    }
+}
+
+fn rebase_onto(dir: &Path, upstream: &str, behind: u32) -> Result<String> {
+    if git::is_dirty(dir)? {
+        return Ok(format!(
+            "{behind} behind {upstream}; not rebased because of uncommitted changes"
+        ));
+    }
+    if git(dir, &["rebase", "--quiet", upstream]).is_ok() {
+        return Ok(format!(
+            "rebased onto {behind} new commit(s) from {upstream}"
+        ));
+    }
+    git(dir, &["rebase", "--abort"])?;
+    Ok(format!(
+        "{behind} behind {upstream}; rebase conflicted and was rolled back"
+    ))
+}
+
+/// Keep the local copy of the tracked branch current while another branch is checked out.
+fn fast_forward_local_branch(dir: &Path, branch: &str, upstream: &str) {
+    let local = format!("refs/heads/{branch}");
+    if git::has_branch(dir, branch) {
+        // Fetching from "." only moves the ref when that is a fast-forward, so local
+        // commits on the tracked branch are never lost. Failure just leaves it as is.
+        git_ok(
+            dir,
+            &[
+                "fetch",
+                "--quiet",
+                ".",
+                &format!("refs/remotes/{upstream}:{local}"),
+            ],
+        );
+    }
+}
+
+/// Print each repo's branch and distance from upstream as of the last fetch.
+pub fn status(ws: &Workspace) -> Result<()> {
+    let lock = ws.lock()?;
+    let mut rows = Vec::new();
+    for name in ws.manifest.repos.keys() {
+        let dir = ws.root.join(name);
+        if !git::is_repo(&dir) {
+            rows.push([
+                name.clone(),
+                "-".to_string(),
+                "not cloned; run `monolit sync`".to_string(),
+            ]);
+            continue;
+        }
+        let tracked = ws.tracked_branch(&lock, name)?;
+        let branch = git::current_branch(&dir).unwrap_or_else(|| "detached HEAD".to_string());
+        rows.push([
+            name.clone(),
+            branch,
+            describe_state(&dir, &format!("origin/{tracked}"))?,
+        ]);
+    }
+    print_table(["repo", "branch", "state (as of last sync)"], &rows);
+    if links::is_linked(ws) {
+        println!("local linking is on: Rust consumers build against the sibling clones");
+    }
+    Ok(())
+}
+
+fn describe_state(dir: &Path, upstream: &str) -> Result<String> {
+    let (ahead, behind) = git::ahead_behind(dir, upstream)?;
+    let mut parts = Vec::new();
+    if ahead > 0 {
+        parts.push(format!("{ahead} ahead of {upstream}"));
+    }
+    if behind > 0 {
+        parts.push(format!("{behind} behind {upstream}"));
+    }
+    if git::is_dirty(dir)? {
+        parts.push("uncommitted changes".to_string());
+    }
+    Ok(if parts.is_empty() {
+        format!("clean, level with {upstream}")
+    } else {
+        parts.join(", ")
+    })
+}
+
+/// Print rows under headers with aligned columns.
+pub fn print_table<const N: usize>(headers: [&str; N], rows: &[[String; N]]) {
+    let widths: [usize; N] = std::array::from_fn(|column| {
+        rows.iter()
+            .map(|row| row[column].len())
+            .chain([headers[column].len()])
+            .max()
+            .unwrap_or(0)
+    });
+    let print_row = |cells: [&str; N]| {
+        let padded: Vec<String> = cells
+            .iter()
+            .zip(widths)
+            .map(|(cell, width)| format!("{cell:width$}"))
+            .collect();
+        println!("{}", padded.join("  ").trim_end());
+    };
+    print_row(headers);
+    for row in rows {
+        print_row(row.each_ref().map(String::as_str));
+    }
+}

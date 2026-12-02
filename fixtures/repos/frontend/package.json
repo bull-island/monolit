@@ -1,0 +1,12 @@
+{
+  "name": "frontend",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Web UI for stock items; talks to backend through a client written against the committed OpenAPI spec.",
+  "type": "module",
+  "packageManager": "bun@1.4.4",
+  "scripts": {
+    "build": "bun build src/index.ts --outdir dist",
+    "test": "bun test"
+  }
+}

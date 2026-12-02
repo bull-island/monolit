@@ -1,0 +1,8 @@
+[package]
+name = "backend"
+version = "0.1.0"
+edition = "2021"
+description = "HTTP API for stock items; source of the OpenAPI spec that frontend and py-client consume."
+
+[dependencies]
+shared-lib = { git = "@SHARED_LIB_URL@", rev = "@SHARED_LIB_REV@" }

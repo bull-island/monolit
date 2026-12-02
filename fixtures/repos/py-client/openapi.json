@@ -1,0 +1,8 @@
+{
+  "openapi": "3.0.3",
+  "info": { "title": "backend", "version": "1.0.0" },
+  "paths": {
+    "/health": { "get": { "operationId": "health", "summary": "Liveness probe", "responses": { "200": { "description": "OK" } } } },
+    "/items": { "get": { "operationId": "listItems", "summary": "List all stock items", "responses": { "200": { "description": "OK" } } } }
+  }
+}

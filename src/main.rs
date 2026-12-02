@@ -1,0 +1,190 @@
+//! monolit: work across many git repositories as if they were one.
+//!
+//! A workspace is a directory of ordinary clones plus a small top-level repo that
+//! records which repos belong (`monolit.toml`), which commits they were last
+//! synced at (`monolit.lock`), and a generated code map for coding agents.
+
+mod artifact;
+mod detect;
+mod feature;
+mod forge;
+mod git;
+mod links;
+mod manifest;
+mod map;
+mod symbols;
+mod sync;
+
+use std::process::ExitCode;
+
+use anyhow::Result;
+use clap::{Parser, Subcommand};
+
+use crate::manifest::Workspace;
+
+#[derive(Parser)]
+#[command(
+    name = "monolit",
+    version,
+    about = "Work across many git repositories as if they were one."
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Turn the current directory into a workspace, adopting any clones already in it
+    Init,
+    /// Register a repository; `monolit sync` clones it
+    Add {
+        /// Git URL of the repository
+        url: String,
+        /// Directory name inside the workspace (default: taken from the URL)
+        #[arg(long)]
+        name: Option<String>,
+        /// Branch to track (default: the remote's default branch)
+        #[arg(long)]
+        branch: Option<String>,
+    },
+    /// Fetch every repo, fast-forward what is safe, record the commits and refresh the map
+    Sync {
+        /// Rebase checked-out branches that have fallen behind; conflicts are rolled back
+        #[arg(long)]
+        rebase: bool,
+        /// Skip regenerating the code map
+        #[arg(long)]
+        no_map: bool,
+    },
+    /// Show each repo's branch and distance from upstream, without fetching
+    Status,
+    /// Regenerate the code map from the commits in monolit.lock
+    Map,
+    /// Find definitions by name across every repo
+    Find {
+        /// Case-insensitive substring of the definition's name
+        query: String,
+    },
+    /// Work on one change across several repos, as a branch of the same name in each
+    Feature {
+        #[command(subcommand)]
+        command: FeatureCommand,
+    },
+    /// Show which repos depend on which, and how far each git pin has fallen behind
+    Deps,
+    /// Make Rust consumers build against the sibling clones of what they depend on
+    Link,
+    /// Undo `link`: consumers build against the versions they declare again
+    Unlink,
+    /// Generated files that one repo produces and others keep copies of
+    Artifact {
+        #[command(subcommand)]
+        command: ArtifactCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum ArtifactCommand {
+    /// Compare every copy with what its producer generates now; fails if any is out of date
+    Check,
+    /// Regenerate every copy from its producer's working tree
+    Update,
+}
+
+#[derive(Subcommand)]
+enum FeatureCommand {
+    /// Create the feature's branch in the given repos, and a brief to describe the change
+    Start {
+        /// Name of the feature, used as the branch name
+        name: String,
+        /// Repos the change touches; more can be started later
+        #[arg(required = true)]
+        repos: Vec<String>,
+    },
+    /// Push the feature and open a linked pull request in every repo that has commits
+    Pr {
+        name: String,
+        /// Pull request title (default: the heading of features/<name>.md)
+        #[arg(long)]
+        title: Option<String>,
+        /// Open as ready for review rather than draft, and mark existing drafts ready
+        #[arg(long)]
+        ready: bool,
+        /// Push with --force-with-lease, for a branch that has been rebased
+        #[arg(long)]
+        force: bool,
+    },
+    /// Show commits and pull request state (default: every feature checked out somewhere)
+    Status { name: Option<String> },
+    /// Delete the feature's branch wherever its pull request has merged
+    Finish { name: String },
+}
+
+fn main() -> ExitCode {
+    match run(Cli::parse().command) {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("error: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(command: Command) -> Result<ExitCode> {
+    match command {
+        Command::Init => {
+            let adopted = manifest::init(&std::env::current_dir()?)?;
+            println!("created {}", manifest::MANIFEST);
+            for name in &adopted {
+                println!("adopted existing clone {name}/");
+            }
+            println!("next: `monolit add <git-url>` for each further repo, then `monolit sync`");
+        }
+        Command::Add { url, name, branch } => {
+            let name = Workspace::discover()?.add(&url, name.as_deref(), branch.as_deref())?;
+            println!("added {name}; run `monolit sync` to clone it");
+        }
+        Command::Sync { rebase, no_map } => {
+            let ws = Workspace::discover()?;
+            let all_synced = sync::sync(&ws, rebase)?;
+            if !no_map {
+                map::map(&ws)?;
+            }
+            if !all_synced {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        Command::Status => sync::status(&Workspace::discover()?)?,
+        Command::Map => map::map(&Workspace::discover()?)?,
+        Command::Find { query } => map::find(&Workspace::discover()?, &query)?,
+        Command::Feature { command } => run_feature(&Workspace::discover()?, command)?,
+        Command::Deps => links::deps(&Workspace::discover()?)?,
+        Command::Link => links::link(&Workspace::discover()?)?,
+        Command::Unlink => links::unlink(&Workspace::discover()?)?,
+        Command::Artifact { command } => {
+            let ws = Workspace::discover()?;
+            match command {
+                ArtifactCommand::Update => artifact::update(&ws)?,
+                // Failing lets scripts and agents treat a stale copy as an error.
+                ArtifactCommand::Check if !artifact::check(&ws)? => return Ok(ExitCode::FAILURE),
+                ArtifactCommand::Check => {}
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_feature(ws: &Workspace, command: FeatureCommand) -> Result<()> {
+    match command {
+        FeatureCommand::Start { name, repos } => feature::start(ws, &name, &repos),
+        FeatureCommand::Pr {
+            name,
+            title,
+            ready,
+            force,
+        } => feature::pr(ws, &name, title.as_deref(), ready, force),
+        FeatureCommand::Status { name } => feature::status(ws, name.as_deref()),
+        FeatureCommand::Finish { name } => feature::finish(ws, &name),
+    }
+}

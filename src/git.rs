@@ -1,0 +1,183 @@
+//! Thin wrappers over the `git` command line.
+//!
+//! Shelling out (rather than linking a git library) means clones and fetches use
+//! the caller's own credentials, SSH agent and git configuration.
+
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::Path;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
+
+use anyhow::{Context, Result, bail};
+
+fn run(dir: &Path, args: &[&str]) -> Result<Output> {
+    Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .with_context(|| format!("failed to run git {}", args.join(" ")))
+}
+
+/// Run git in `dir` and return its stdout, failing with git's own error message.
+pub fn git(dir: &Path, args: &[&str]) -> Result<String> {
+    let output = run(dir, args)?;
+    if !output.status.success() {
+        bail!(
+            "git {} failed in {}: {}",
+            args.join(" "),
+            dir.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .trim_end()
+        .to_string())
+}
+
+/// Run git in `dir` and report only whether it succeeded.
+pub fn git_ok(dir: &Path, args: &[&str]) -> bool {
+    run(dir, args).is_ok_and(|output| output.status.success())
+}
+
+pub fn is_repo(dir: &Path) -> bool {
+    dir.join(".git").exists()
+}
+
+pub fn has_branch(dir: &Path, branch: &str) -> bool {
+    let local = format!("refs/heads/{branch}");
+    git_ok(dir, &["show-ref", "--verify", "--quiet", &local])
+}
+
+/// The checked-out branch, or `None` on a detached HEAD.
+pub fn current_branch(dir: &Path) -> Option<String> {
+    git(dir, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok()
+}
+
+/// The branch `origin` treats as its default.
+pub fn default_branch(dir: &Path) -> Result<String> {
+    let origin_head = [
+        "symbolic-ref",
+        "--quiet",
+        "--short",
+        "refs/remotes/origin/HEAD",
+    ];
+    let head = git(dir, &origin_head).or_else(|_| {
+        // Clones made by other tools may never have recorded origin/HEAD.
+        git(dir, &["remote", "set-head", "origin", "--auto"])?;
+        git(dir, &origin_head)
+    })?;
+    Ok(head.strip_prefix("origin/").unwrap_or(&head).to_string())
+}
+
+/// Whether tracked files have uncommitted changes. Untracked files do not count.
+pub fn is_dirty(dir: &Path) -> Result<bool> {
+    Ok(!git(dir, &["status", "--porcelain", "--untracked-files=no"])?.is_empty())
+}
+
+/// Commits on HEAD that `upstream` lacks, and commits on `upstream` that HEAD lacks.
+pub fn ahead_behind(dir: &Path, upstream: &str) -> Result<(u32, u32)> {
+    let counts = git(
+        dir,
+        &[
+            "rev-list",
+            "--left-right",
+            "--count",
+            &format!("HEAD...{upstream}"),
+        ],
+    )?;
+    let mut numbers = counts.split_whitespace().map(str::parse::<u32>);
+    match (numbers.next(), numbers.next()) {
+        (Some(Ok(ahead)), Some(Ok(behind))) => Ok((ahead, behind)),
+        _ => bail!("unexpected output from git rev-list: {counts:?}"),
+    }
+}
+
+pub fn short(commit: &str) -> &str {
+    &commit[..commit.len().min(7)]
+}
+
+/// The files of one commit, read straight from the object store so the working
+/// tree (and whatever branch is checked out in it) does not matter.
+pub struct Tree {
+    files: BTreeMap<String, String>,
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stdout: BufReader<ChildStdout>,
+}
+
+impl Tree {
+    pub fn open(dir: &Path, commit: &str) -> Result<Self> {
+        let listing = git(dir, &["ls-tree", "-r", "-z", commit])?;
+        let files = listing.split('\0').filter_map(parse_tree_entry).collect();
+        let mut child = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["cat-file", "--batch"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .context("failed to start git cat-file")?;
+        let stdin = child.stdin.take();
+        let stdout = BufReader::new(child.stdout.take().context("git cat-file has no stdout")?);
+        Ok(Self {
+            files,
+            child,
+            stdin,
+            stdout,
+        })
+    }
+
+    /// Every regular file in the commit: path to blob hash.
+    pub fn files(&self) -> &BTreeMap<String, String> {
+        &self.files
+    }
+
+    pub fn has(&self, path: &str) -> bool {
+        self.files.contains_key(path)
+    }
+
+    pub fn read_blob(&mut self, blob: &str) -> Result<Vec<u8>> {
+        let stdin = self.stdin.as_mut().context("git cat-file has no stdin")?;
+        writeln!(stdin, "{blob}")?;
+        stdin.flush()?;
+        // The reply is "<hash> blob <size>\n<content>\n".
+        let mut header = String::new();
+        self.stdout.read_line(&mut header)?;
+        let size: usize = header
+            .split_whitespace()
+            .nth(2)
+            .and_then(|size| size.parse().ok())
+            .with_context(|| format!("cannot read blob {blob}: {}", header.trim()))?;
+        let mut content = vec![0; size + 1];
+        self.stdout.read_exact(&mut content)?;
+        content.pop();
+        Ok(content)
+    }
+
+    /// The text of a tracked file, or `None` if it is absent or not UTF-8.
+    pub fn read_text(&mut self, path: &str) -> Option<String> {
+        let blob = self.files.get(path)?.clone();
+        String::from_utf8(self.read_blob(&blob).ok()?).ok()
+    }
+}
+
+impl Drop for Tree {
+    fn drop(&mut self) {
+        // Closing stdin lets cat-file exit; then reap it.
+        self.stdin.take();
+        let _ = self.child.wait();
+    }
+}
+
+/// Parse one `git ls-tree -r -z` entry: "<mode> <type> <hash>\t<path>".
+/// Submodules and symlinks are skipped; neither has file content to map.
+fn parse_tree_entry(entry: &str) -> Option<(String, String)> {
+    let (meta, path) = entry.split_once('\t')?;
+    let mut fields = meta.split(' ');
+    match (fields.next()?, fields.next()?, fields.next()?) {
+        ("120000", _, _) => None,
+        (_, "blob", hash) => Some((path.to_string(), hash.to_string())),
+        _ => None,
+    }
+}

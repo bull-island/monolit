@@ -1,0 +1,1340 @@
+//! End-to-end tests: the real binary against the fixture repos from `fixtures/make.sh`.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+const REPOS: [&str; 4] = ["shared-lib", "backend", "frontend", "py-client"];
+
+/// Ignore the developer's git configuration and use a fixed identity.
+fn run(command: &mut Command) -> Output {
+    command
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+        .output()
+        .expect("command starts")
+}
+
+fn stdout_of(output: Output, what: &str) -> String {
+    assert!(
+        output.status.success(),
+        "{what} failed:\n{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = run(Command::new("git").arg("-C").arg(dir).args(args));
+    stdout_of(output, &format!("git {args:?}"))
+        .trim()
+        .to_string()
+}
+
+fn monolit_output(dir: &Path, args: &[&str]) -> Output {
+    run(Command::new(env!("CARGO_BIN_EXE_monolit"))
+        .current_dir(dir)
+        .args(args))
+}
+
+fn monolit(dir: &Path, args: &[&str]) -> String {
+    stdout_of(monolit_output(dir, args), &format!("monolit {args:?}"))
+}
+
+/// The line of a sync or status table that describes `repo`.
+fn row<'a>(table: &'a str, repo: &str) -> &'a str {
+    table
+        .lines()
+        .find(|line| line.starts_with(repo))
+        .unwrap_or_else(|| panic!("no row for {repo} in:\n{table}"))
+}
+
+struct Fixture {
+    _tmp: TempDir,
+    /// Bare repos standing in for the remotes.
+    upstream: PathBuf,
+    /// Checkouts used to push further upstream commits.
+    work: PathBuf,
+    /// The monolit workspace under test.
+    ws: PathBuf,
+    /// Holds the stand-in `gh` (tests/fake_gh.py).
+    bin: PathBuf,
+    /// Where the stand-in `gh` keeps its pull requests.
+    gh_state: PathBuf,
+}
+
+impl Fixture {
+    /// The upstream repos and an empty directory for the workspace.
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        // On macOS the temp dir sits behind a symlink; git reports the real path.
+        let root = tmp.path().canonicalize().unwrap();
+        let make = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/make.sh");
+        stdout_of(run(Command::new(make).arg(&root)), "fixtures/make.sh");
+        let ws = root.join("ws");
+        fs::create_dir(&ws).unwrap();
+        let bin = root.join("bin");
+        fs::create_dir(&bin).unwrap();
+        let fake_gh = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_gh.py");
+        fs::copy(fake_gh, bin.join("gh")).unwrap();
+        fs::set_permissions(bin.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
+        Self {
+            _tmp: tmp,
+            upstream: root.join("upstream"),
+            work: root.join("work"),
+            ws,
+            bin,
+            gh_state: root.join("gh.json"),
+        }
+    }
+
+    /// Run monolit in the workspace with the stand-in `gh` first on PATH.
+    fn monolit_gh_output(&self, args: &[&str]) -> Output {
+        let path = format!("{}:{}", self.bin.display(), std::env::var("PATH").unwrap());
+        run(Command::new(env!("CARGO_BIN_EXE_monolit"))
+            .current_dir(&self.ws)
+            .args(args)
+            .env("PATH", path)
+            .env("FAKE_GH_STATE", &self.gh_state))
+    }
+
+    fn monolit_gh(&self, args: &[&str]) -> String {
+        stdout_of(self.monolit_gh_output(args), &format!("monolit {args:?}"))
+    }
+
+    /// The pull requests the stand-in GitHub holds, in the order they were opened.
+    fn pull_requests(&self) -> Vec<Value> {
+        match fs::read_to_string(&self.gh_state) {
+            Ok(state) => serde_json::from_str::<Value>(&state).unwrap()["prs"]
+                .as_array()
+                .unwrap()
+                .clone(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// Play GitHub's part: change a pull request, as merging it or failing a check would.
+    fn update_pull_request(&self, number: u64, change: impl FnOnce(&mut Value)) {
+        let mut state: Value =
+            serde_json::from_str(&fs::read_to_string(&self.gh_state).unwrap()).unwrap();
+        let prs = state["prs"].as_array_mut().unwrap();
+        change(prs.iter_mut().find(|pr| pr["number"] == number).unwrap());
+        fs::write(&self.gh_state, state.to_string()).unwrap();
+    }
+
+    /// Build the crate in `dir` for real. Cargo gets a home of its own so the
+    /// fixture's git dependency does not land in the developer's cache.
+    fn cargo_build(&self, dir: &Path) -> bool {
+        let output = run(Command::new(env!("CARGO"))
+            .args(["build", "--quiet"])
+            .current_dir(dir)
+            .env("CARGO_HOME", self.bin.join("cargo-home"))
+            .env_remove("CARGO_TARGET_DIR"));
+        output.status.success()
+    }
+
+    /// Declare backend's spec as an artifact that frontend and py-client keep copies of.
+    fn declare_artifact(&self, source: &str) {
+        let manifest = self.read("monolit.toml");
+        let artifact = format!(
+            "\n[[artifacts]]\nname = \"openapi\"\nfrom = \"backend\"\n{source}\ncopies = [\"frontend/openapi.json\", \"py-client/openapi.json\"]\n"
+        );
+        fs::write(self.ws.join("monolit.toml"), manifest + &artifact).unwrap();
+    }
+
+    /// The commit a branch points at on the remote, or "" if the remote has no such branch.
+    fn upstream_branch(&self, repo: &str, branch: &str) -> String {
+        let remote = self.upstream.join(format!("{repo}.git"));
+        git(
+            &remote,
+            &[
+                "for-each-ref",
+                "--format=%(objectname)",
+                &format!("refs/heads/{branch}"),
+            ],
+        )
+    }
+
+    /// A workspace with all four repos added and synced.
+    fn synced() -> Self {
+        let fixture = Self::new();
+        monolit(&fixture.ws, &["init"]);
+        for repo in REPOS {
+            monolit(&fixture.ws, &["add", &fixture.url(repo)]);
+        }
+        monolit(&fixture.ws, &["sync"]);
+        fixture
+    }
+
+    fn url(&self, repo: &str) -> String {
+        format!("file://{}/{repo}.git", self.upstream.display())
+    }
+
+    fn clone_dir(&self, repo: &str) -> PathBuf {
+        self.ws.join(repo)
+    }
+
+    fn read(&self, path: &str) -> String {
+        fs::read_to_string(self.ws.join(path)).unwrap_or_else(|error| panic!("{path}: {error}"))
+    }
+
+    /// Land a change upstream, as a merged pull request would. Returns the new commit.
+    fn push_upstream(&self, repo: &str, file: &str, content: &str) -> String {
+        let work = self.work.join(repo);
+        commit(&work, file, content);
+        git(&work, &["push", "--quiet", "origin", "main"]);
+        git(&work, &["rev-parse", "HEAD"])
+    }
+
+    /// Start a branch in a workspace clone and commit one change on it.
+    fn start_feature(&self, repo: &str, file: &str, content: &str) -> PathBuf {
+        let dir = self.clone_dir(repo);
+        git(&dir, &["checkout", "--quiet", "-b", "feature"]);
+        commit(&dir, file, content);
+        dir
+    }
+}
+
+fn commit(dir: &Path, file: &str, content: &str) {
+    fs::write(dir.join(file), content).unwrap();
+    git(dir, &["add", "--all"]);
+    git(
+        dir,
+        &["commit", "--quiet", "--message", &format!("Change {file}")],
+    );
+}
+
+// ---- init and add ----
+
+#[test]
+fn init_adopts_clones_that_are_already_there() {
+    let fixture = Fixture::new();
+    for repo in ["backend", "frontend"] {
+        git(&fixture.ws, &["clone", "--quiet", &fixture.url(repo), repo]);
+    }
+    fs::create_dir(fixture.ws.join("scratch")).unwrap();
+
+    let output = monolit(&fixture.ws, &["init"]);
+    assert!(
+        output.contains("adopted existing clone backend/"),
+        "{output}"
+    );
+    assert!(
+        output.contains("adopted existing clone frontend/"),
+        "{output}"
+    );
+
+    let manifest = fixture.read("monolit.toml");
+    assert!(
+        manifest.contains(&format!(
+            "[repos.backend]\nurl = \"{}\"",
+            fixture.url("backend")
+        )),
+        "{manifest}"
+    );
+    assert!(
+        !manifest.contains("scratch"),
+        "a plain directory is not a repo:\n{manifest}"
+    );
+
+    let output = monolit(&fixture.ws, &["sync"]);
+    assert!(row(&output, "backend").ends_with("up to date"), "{output}");
+    assert!(
+        !monolit_output(&fixture.ws, &["init"]).status.success(),
+        "a second init must refuse"
+    );
+}
+
+#[test]
+fn add_rejects_duplicates_and_unsafe_names() {
+    let fixture = Fixture::synced();
+    let duplicate = monolit_output(&fixture.ws, &["add", &fixture.url("backend")]);
+    assert!(String::from_utf8_lossy(&duplicate.stderr).contains("already in monolit.toml"));
+    let escaping = monolit_output(
+        &fixture.ws,
+        &["add", &fixture.url("backend"), "--name", "../outside"],
+    );
+    assert!(String::from_utf8_lossy(&escaping.stderr).contains("invalid repo name"));
+}
+
+#[test]
+fn commands_outside_a_workspace_say_how_to_start() {
+    let tmp = tempfile::tempdir().unwrap();
+    let output = monolit_output(tmp.path(), &["status"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("run `monolit init`"));
+}
+
+// ---- sync ----
+
+#[test]
+fn sync_clones_every_repo_and_locks_its_upstream_commit() {
+    let fixture = Fixture::synced();
+    let lock = fixture.read("monolit.lock");
+    for repo in REPOS {
+        assert!(
+            fixture.clone_dir(repo).join(".git").exists(),
+            "{repo} was not cloned"
+        );
+        let head = git(
+            &fixture.upstream.join(format!("{repo}.git")),
+            &["rev-parse", "main"],
+        );
+        let entry = format!("[repos.{repo}]\nbranch = \"main\"\ncommit = \"{head}\"");
+        assert!(
+            lock.contains(&entry),
+            "{repo} is not locked at {head}:\n{lock}"
+        );
+    }
+
+    // The top level is a repository of its own that sees the workspace files but not the clones.
+    let untracked = git(
+        &fixture.ws,
+        &["status", "--porcelain", "--untracked-files=all"],
+    );
+    assert!(untracked.contains("?? monolit.lock"), "{untracked}");
+    assert!(
+        untracked.contains("?? .claude/rules/monolit-backend.md"),
+        "{untracked}"
+    );
+    for hidden in ["backend/", "shared-lib/", ".monolit/"] {
+        assert!(
+            !untracked.contains(&format!("?? {hidden}")),
+            "{hidden} should be ignored:\n{untracked}"
+        );
+    }
+}
+
+#[test]
+fn sync_fast_forwards_a_clean_checkout() {
+    let fixture = Fixture::synced();
+    let head = fixture.push_upstream("shared-lib", "README.md", "# shared-lib\n\nUpdated.\n");
+
+    let output = monolit(&fixture.ws, &["sync"]);
+    assert!(
+        row(&output, "shared-lib").ends_with("fast-forwarded 1 commit(s)"),
+        "{output}"
+    );
+    assert!(row(&output, "backend").ends_with("up to date"), "{output}");
+    assert_eq!(
+        git(&fixture.clone_dir("shared-lib"), &["rev-parse", "HEAD"]),
+        head
+    );
+    assert!(fixture.read("monolit.lock").contains(&head));
+}
+
+#[test]
+fn sync_reports_a_stale_feature_branch_and_rebases_it_on_request() {
+    let fixture = Fixture::synced();
+    let backend = fixture.start_feature("backend", "NOTES.md", "work in progress\n");
+    let head = fixture.push_upstream("backend", "README.md", "# backend\n\nUpdated upstream.\n");
+
+    let output = monolit(&fixture.ws, &["sync"]);
+    assert!(
+        row(&output, "backend").contains("on feature: 1 behind origin/main, 1 ahead"),
+        "{output}"
+    );
+    assert_eq!(
+        git(&backend, &["rev-parse", "main"]),
+        head,
+        "local main follows upstream meanwhile"
+    );
+    assert_eq!(
+        git(&backend, &["rev-list", "--count", "feature..origin/main"]),
+        "1",
+        "feature is untouched"
+    );
+
+    let output = monolit(&fixture.ws, &["sync", "--rebase"]);
+    assert!(
+        row(&output, "backend")
+            .ends_with("on feature: rebased onto 1 new commit(s) from origin/main"),
+        "{output}"
+    );
+    assert_eq!(
+        git(&backend, &["merge-base", "feature", "origin/main"]),
+        head
+    );
+    assert_eq!(
+        git(&backend, &["rev-list", "--count", "origin/main..feature"]),
+        "1",
+        "the local commit survives"
+    );
+    assert!(backend.join("NOTES.md").exists());
+}
+
+#[test]
+fn a_conflicting_rebase_is_rolled_back() {
+    let fixture = Fixture::synced();
+    let backend = fixture.start_feature("backend", "README.md", "# backend\n\nLocal wording.\n");
+    let before = git(&backend, &["rev-parse", "HEAD"]);
+    fixture.push_upstream("backend", "README.md", "# backend\n\nUpstream wording.\n");
+
+    let output = monolit(&fixture.ws, &["sync", "--rebase"]);
+    assert!(
+        row(&output, "backend").contains("rebase conflicted and was rolled back"),
+        "{output}"
+    );
+    assert_eq!(git(&backend, &["rev-parse", "HEAD"]), before);
+    assert_eq!(
+        git(&backend, &["symbolic-ref", "--short", "HEAD"]),
+        "feature"
+    );
+    assert_eq!(
+        git(&backend, &["status", "--porcelain"]),
+        "",
+        "no rebase left in progress"
+    );
+}
+
+#[test]
+fn uncommitted_changes_are_left_alone() {
+    let fixture = Fixture::synced();
+    let backend = fixture.start_feature("backend", "NOTES.md", "work in progress\n");
+    fs::write(backend.join("README.md"), "half-finished edit\n").unwrap();
+    fixture.push_upstream("backend", "Cargo.toml", "# changed upstream\n");
+
+    let output = monolit(&fixture.ws, &["sync", "--rebase"]);
+    assert!(
+        row(&output, "backend").contains("not rebased because of uncommitted changes"),
+        "{output}"
+    );
+    assert_eq!(
+        fs::read_to_string(backend.join("README.md")).unwrap(),
+        "half-finished edit\n"
+    );
+
+    // On the tracked branch, a dirty file that upstream also changed blocks the fast-forward.
+    let frontend = fixture.clone_dir("frontend");
+    fs::write(frontend.join("README.md"), "local edit\n").unwrap();
+    fixture.push_upstream("frontend", "README.md", "# frontend\n\nUpstream edit.\n");
+    let output = monolit(&fixture.ws, &["sync"]);
+    assert!(
+        row(&output, "frontend").contains("local changes block the fast-forward"),
+        "{output}"
+    );
+    assert_eq!(
+        fs::read_to_string(frontend.join("README.md")).unwrap(),
+        "local edit\n"
+    );
+}
+
+#[test]
+fn one_unreachable_repo_does_not_block_the_rest() {
+    let fixture = Fixture::synced();
+    let frontend_before = git(&fixture.clone_dir("frontend"), &["rev-parse", "HEAD"]);
+    let head = fixture.push_upstream("shared-lib", "README.md", "# shared-lib\n\nUpdated.\n");
+    fs::rename(
+        fixture.upstream.join("frontend.git"),
+        fixture.upstream.join("moved.git"),
+    )
+    .unwrap();
+
+    let output = monolit_output(&fixture.ws, &["sync"]);
+    assert!(
+        !output.status.success(),
+        "a failed repo must fail the command"
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(row(&stdout, "frontend").contains("FAILED"), "{stdout}");
+    assert!(
+        row(&stdout, "shared-lib").ends_with("fast-forwarded 1 commit(s)"),
+        "{stdout}"
+    );
+
+    let lock = fixture.read("monolit.lock");
+    assert!(
+        lock.contains(&head),
+        "the healthy repo is still locked at its new commit"
+    );
+    assert!(
+        lock.contains(&frontend_before),
+        "the failed repo keeps its last known commit"
+    );
+}
+
+#[test]
+fn status_describes_each_checkout_without_fetching() {
+    let fixture = Fixture::synced();
+    fixture.start_feature("backend", "NOTES.md", "work in progress\n");
+    fs::write(
+        fixture.clone_dir("frontend").join("README.md"),
+        "local edit\n",
+    )
+    .unwrap();
+    fixture.push_upstream(
+        "shared-lib",
+        "README.md",
+        "# shared-lib\n\nNot fetched yet.\n",
+    );
+
+    let output = monolit(&fixture.ws, &["status"]);
+    assert!(row(&output, "backend").contains("feature"), "{output}");
+    assert!(
+        row(&output, "backend").ends_with("1 ahead of origin/main"),
+        "{output}"
+    );
+    assert!(
+        row(&output, "frontend").ends_with("uncommitted changes"),
+        "{output}"
+    );
+    assert!(
+        row(&output, "shared-lib").ends_with("clean, level with origin/main"),
+        "{output}"
+    );
+}
+
+// ---- map and find ----
+
+#[test]
+fn map_writes_the_index_and_a_path_scoped_rule_per_repo() {
+    let fixture = Fixture::synced();
+
+    let index = fixture.read("CLAUDE.md");
+    for row in [
+        "| `backend/` | Rust | HTTP API for stock items; source of the OpenAPI spec that frontend and py-client consume. | `cargo build` | `cargo test` |",
+        "| `frontend/` | TypeScript | Web UI for stock items; talks to backend through a client written against the committed OpenAPI spec. | `bun run build` | `bun run test` |",
+        "| `py-client/` | Python | Python client for the backend API, written against the committed OpenAPI spec. | `uv sync` | `uv run pytest` |",
+        "| `shared-lib/` | Rust | Shared domain types and validation used by the backend. | `cargo build` | `cargo test` |",
+    ] {
+        assert!(index.contains(row), "missing index row {row}\nin:\n{index}");
+    }
+
+    let backend = fixture.read(".claude/rules/monolit-backend.md");
+    assert!(
+        backend.starts_with("---\npaths:\n  - \"backend/**\"\n---\n"),
+        "{backend}"
+    );
+    assert!(
+        backend.contains("  - `routes.rs`: Route, routes, health, list_items"),
+        "{backend}"
+    );
+    assert!(
+        !backend.contains("seed_items"),
+        "private helpers stay out of the map:\n{backend}"
+    );
+    assert!(
+        backend.contains("- Read first: `backend/README.md`"),
+        "{backend}"
+    );
+
+    let frontend = fixture.read(".claude/rules/monolit-frontend.md");
+    assert!(
+        frontend
+            .contains("- `src/` (1 test or example file)\n  - `index.ts`: formatItem, renderItems"),
+        "{frontend}"
+    );
+    assert!(
+        frontend.contains("  - `client.ts`: DEFAULT_BASE_URL, ApiClient"),
+        "{frontend}"
+    );
+
+    let py_client = fixture.read(".claude/rules/monolit-py-client.md");
+    assert!(
+        py_client.contains("  - `client.py`: DEFAULT_BASE_URL, Client, parse_items"),
+        "{py_client}"
+    );
+}
+
+#[test]
+fn map_only_reparses_files_whose_content_changed() {
+    let fixture = Fixture::synced();
+    let output = monolit(&fixture.ws, &["map"]);
+    assert!(output.contains("0 files parsed, 17 unchanged"), "{output}");
+
+    let source = "pub fn validate_sku(sku: &str) -> bool {\n    !sku.is_empty()\n}\n";
+    fixture.push_upstream("shared-lib", "src/validate.rs", source);
+    let output = monolit(&fixture.ws, &["sync"]);
+    assert!(output.contains("1 files parsed, 16 unchanged"), "{output}");
+
+    let rule = fixture.read(".claude/rules/monolit-shared-lib.md");
+    assert!(rule.contains("  - `validate.rs`: validate_sku"), "{rule}");
+    let found = monolit(&fixture.ws, &["find", "validate_sku"]);
+    assert_eq!(
+        found,
+        "shared-lib/src/validate.rs:1: pub fn validate_sku(sku: &str) -> bool\n"
+    );
+}
+
+#[test]
+fn the_map_follows_upstream_not_the_local_branch() {
+    let fixture = Fixture::synced();
+    fixture.start_feature(
+        "frontend",
+        "src/extra.ts",
+        "export function extra(): void {}\n",
+    );
+    let before = fixture.read(".claude/rules/monolit-frontend.md");
+
+    monolit(&fixture.ws, &["map"]);
+    assert_eq!(fixture.read(".claude/rules/monolit-frontend.md"), before);
+}
+
+#[test]
+fn map_keeps_what_the_user_wrote_in_claude_md() {
+    let fixture = Fixture::synced();
+    let generated = fixture.read("CLAUDE.md");
+    let hand_written = format!("# Our workspace\n\nHouse rules.\n\n{generated}\nTrailing notes.\n");
+    fs::write(fixture.ws.join("CLAUDE.md"), &hand_written).unwrap();
+
+    monolit(&fixture.ws, &["map"]);
+    assert_eq!(
+        fixture.read("CLAUDE.md"),
+        hand_written,
+        "regenerating an unchanged index changes nothing"
+    );
+
+    fixture.push_upstream("shared-lib", "Cargo.toml", "[package]\nname = \"shared-lib\"\nversion = \"0.2.0\"\ndescription = \"Renamed purpose.\"\n");
+    monolit(&fixture.ws, &["sync"]);
+    let updated = fixture.read("CLAUDE.md");
+    assert!(
+        updated.starts_with("# Our workspace\n\nHouse rules.\n\n<!-- monolit:index:start -->"),
+        "{updated}"
+    );
+    assert!(
+        updated.ends_with("<!-- monolit:index:end -->\n\nTrailing notes.\n"),
+        "{updated}"
+    );
+    assert!(
+        updated.contains("| `shared-lib/` | Rust | Renamed purpose. |"),
+        "{updated}"
+    );
+    assert_eq!(updated.matches("monolit:index:start").count(), 1);
+}
+
+#[test]
+fn removing_a_repo_from_the_manifest_removes_its_map_but_not_its_clone() {
+    let fixture = Fixture::synced();
+    let manifest = fixture.read("monolit.toml");
+    let without = manifest.split("\n[repos.py-client]").next().unwrap();
+    fs::write(fixture.ws.join("monolit.toml"), without).unwrap();
+
+    monolit(&fixture.ws, &["sync"]);
+    assert!(
+        !fixture
+            .ws
+            .join(".claude/rules/monolit-py-client.md")
+            .exists()
+    );
+    assert!(!fixture.read("CLAUDE.md").contains("py-client/"));
+    assert!(!fixture.read("monolit.lock").contains("py-client"));
+    assert!(
+        fixture.clone_dir("py-client").join(".git").exists(),
+        "the clone may hold unpushed work"
+    );
+}
+
+#[test]
+fn find_searches_every_repo_and_puts_exact_matches_first() {
+    let fixture = Fixture::synced();
+
+    // Run from deep inside one repo: the workspace is found by walking up.
+    let output = monolit(&fixture.clone_dir("backend").join("src"), &["find", "item"]);
+    let lines: Vec<&str> = output.lines().collect();
+    assert_eq!(
+        lines[..3],
+        [
+            "frontend/src/api/types.ts:4: interface Item",
+            "py-client/src/py_client/models.py:5: class Item",
+            "shared-lib/src/model.rs:7: pub struct Item",
+        ]
+    );
+    assert!(lines.contains(&"shared-lib/src/model.rs:14: Item::new: pub fn new(id: u64, name: &str, quantity: u32) -> Self"));
+    assert!(lines.contains(&"backend/src/routes.rs:33: pub fn list_items() -> Vec<Item>"));
+
+    assert!(monolit(&fixture.ws, &["find", "nosuchthing"]).contains("no definition matching"));
+}
+
+// ---- features ----
+
+const BRIEF: &str = "# Orders v2\n\n## Summary\n\nAdds an orders endpoint and shows it in the UI.\n\n## backend\n\nNew `GET /orders` route.\n\n## Notes\n\nprivate notes\n";
+
+/// A synced workspace with `orders-v2` started in three repos, committed to in two, and described.
+fn orders_feature() -> Fixture {
+    let fixture = Fixture::synced();
+    monolit(
+        &fixture.ws,
+        &[
+            "feature",
+            "start",
+            "orders-v2",
+            "backend",
+            "frontend",
+            "py-client",
+        ],
+    );
+    commit(&fixture.clone_dir("backend"), "ORDERS.md", "orders api\n");
+    commit(&fixture.clone_dir("frontend"), "ORDERS.md", "orders ui\n");
+    fs::write(fixture.ws.join("features/orders-v2.md"), BRIEF).unwrap();
+    fixture
+}
+
+fn current_branch(dir: &Path) -> String {
+    git(dir, &["symbolic-ref", "--short", "HEAD"])
+}
+
+fn stderr_of(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn feature_start_branches_the_named_repos_and_writes_a_brief() {
+    let fixture = Fixture::synced();
+    let output = monolit(
+        &fixture.ws,
+        &["feature", "start", "orders-v2", "backend", "frontend/"],
+    );
+    assert!(
+        row(&output, "backend").ends_with("created from origin/main"),
+        "{output}"
+    );
+    for repo in ["backend", "frontend"] {
+        let dir = fixture.clone_dir(repo);
+        assert_eq!(current_branch(&dir), "orders-v2");
+        assert_eq!(
+            git(&dir, &["rev-parse", "HEAD"]),
+            git(&dir, &["rev-parse", "origin/main"])
+        );
+    }
+    assert_eq!(
+        current_branch(&fixture.clone_dir("py-client")),
+        "main",
+        "unnamed repos are left alone"
+    );
+
+    let brief = fixture.read("features/orders-v2.md");
+    assert!(brief.starts_with("# orders-v2\n"), "{brief}");
+    for heading in ["## Summary", "## backend", "## frontend", "## Notes"] {
+        assert!(brief.contains(heading), "no {heading} in:\n{brief}");
+    }
+
+    // Starting again, to bring in another repo, keeps existing branches and the brief.
+    fs::write(fixture.ws.join("features/orders-v2.md"), "my notes\n").unwrap();
+    git(
+        &fixture.clone_dir("backend"),
+        &["switch", "--quiet", "main"],
+    );
+    let output = monolit(
+        &fixture.ws,
+        &["feature", "start", "orders-v2", "backend", "py-client"],
+    );
+    assert!(
+        row(&output, "backend").ends_with("switched to the existing branch"),
+        "{output}"
+    );
+    assert!(
+        row(&output, "py-client").ends_with("created from origin/main"),
+        "{output}"
+    );
+    assert_eq!(fixture.read("features/orders-v2.md"), "my notes\n");
+}
+
+#[test]
+fn feature_start_checks_everything_before_branching_anything() {
+    let fixture = Fixture::synced();
+    let output = monolit_output(
+        &fixture.ws,
+        &["feature", "start", "orders-v2", "backend", "nope"],
+    );
+    assert!(stderr_of(&output).contains("nope is not a repo in this workspace"));
+    assert_eq!(
+        git(
+            &fixture.clone_dir("backend"),
+            &["branch", "--list", "orders-v2"]
+        ),
+        ""
+    );
+
+    for name in ["main", "a..b", "with space", "../escape"] {
+        let output = monolit_output(&fixture.ws, &["feature", "start", name, "backend"]);
+        assert!(!output.status.success(), "{name:?} should be refused");
+    }
+    assert!(!fixture.ws.join("features").exists());
+}
+
+#[test]
+fn feature_pr_opens_linked_draft_pull_requests_built_from_the_brief() {
+    let fixture = orders_feature();
+    let output = fixture.monolit_gh(&["feature", "pr", "orders-v2"]);
+    assert!(
+        row(&output, "backend").contains("https://github.example/acme/backend/pull/1"),
+        "{output}"
+    );
+    assert!(
+        row(&output, "backend").ends_with("opened; draft"),
+        "{output}"
+    );
+    assert!(
+        row(&output, "frontend").contains("https://github.example/acme/frontend/pull/2"),
+        "{output}"
+    );
+    assert!(
+        row(&output, "py-client").ends_with("no commits on orders-v2 yet"),
+        "{output}"
+    );
+
+    let prs = fixture.pull_requests();
+    assert_eq!(prs.len(), 2);
+    assert_eq!(prs[0]["title"], "Orders v2");
+    assert_eq!(prs[0]["baseRefName"], "main");
+    assert_eq!(prs[0]["isDraft"], true);
+
+    let backend = prs[0]["body"].as_str().unwrap();
+    assert!(
+        backend.starts_with(
+            "Adds an orders endpoint and shows it in the UI.\n\n## In this repository\n\nNew `GET /orders` route.\n\n<!-- monolit:links:start -->"
+        ),
+        "{backend}"
+    );
+    assert!(
+        backend.contains("a change that spans 2 repositories"),
+        "{backend}"
+    );
+    assert!(
+        backend.contains(
+            "- https://github.example/acme/backend/pull/1 (this pull request)\n- https://github.example/acme/frontend/pull/2\n"
+        ),
+        "{backend}"
+    );
+    assert!(
+        !backend.contains("private notes"),
+        "Notes stay in the brief:\n{backend}"
+    );
+
+    let frontend = prs[1]["body"].as_str().unwrap();
+    assert!(
+        frontend.starts_with(
+            "Adds an orders endpoint and shows it in the UI.\n\n<!-- monolit:links:start -->"
+        ),
+        "a repo without its own section gets the summary alone:\n{frontend}"
+    );
+    assert!(
+        frontend.contains("- https://github.example/acme/frontend/pull/2 (this pull request)"),
+        "{frontend}"
+    );
+
+    for repo in ["backend", "frontend"] {
+        let local = git(&fixture.clone_dir(repo), &["rev-parse", "orders-v2"]);
+        assert_eq!(
+            fixture.upstream_branch(repo, "orders-v2"),
+            local,
+            "{repo} was not pushed"
+        );
+    }
+    assert_eq!(
+        fixture.upstream_branch("py-client", "orders-v2"),
+        "",
+        "a repo with no commits is not pushed"
+    );
+}
+
+#[test]
+fn feature_pr_again_updates_without_duplicating_or_overwriting_descriptions() {
+    let fixture = orders_feature();
+    fixture.monolit_gh(&["feature", "pr", "orders-v2"]);
+
+    // A reviewer rewords one description on GitHub; meanwhile the work grows into a third repo.
+    fixture.update_pull_request(1, |pr| {
+        let reworded = pr["body"]
+            .as_str()
+            .unwrap()
+            .replace("Adds an orders endpoint", "Reworded on GitHub:");
+        pr["body"] = json!(reworded);
+    });
+    commit(
+        &fixture.clone_dir("py-client"),
+        "ORDERS.md",
+        "orders client\n",
+    );
+    commit(
+        &fixture.clone_dir("backend"),
+        "ORDERS.md",
+        "orders api, revised\n",
+    );
+
+    let output = fixture.monolit_gh(&["feature", "pr", "orders-v2", "--ready"]);
+    assert!(
+        row(&output, "backend").ends_with("updated; ready for review"),
+        "{output}"
+    );
+    assert!(
+        row(&output, "py-client").ends_with("opened; ready for review"),
+        "{output}"
+    );
+
+    let prs = fixture.pull_requests();
+    assert_eq!(prs.len(), 3, "existing pull requests are reused");
+    assert!(prs.iter().all(|pr| pr["isDraft"] == false));
+    let backend = prs[0]["body"].as_str().unwrap();
+    assert!(
+        backend.starts_with("Reworded on GitHub:"),
+        "the reviewer's wording survives:\n{backend}"
+    );
+    assert!(
+        backend.contains("a change that spans 3 repositories"),
+        "{backend}"
+    );
+    assert!(
+        backend.contains("- https://github.example/acme/py-client/pull/3\n"),
+        "{backend}"
+    );
+    assert_eq!(backend.matches("monolit:links:start").count(), 1);
+
+    let local = git(&fixture.clone_dir("backend"), &["rev-parse", "orders-v2"]);
+    assert_eq!(
+        fixture.upstream_branch("backend", "orders-v2"),
+        local,
+        "the new commit was pushed"
+    );
+}
+
+#[test]
+fn feature_pr_needs_a_summary_before_anything_is_pushed() {
+    let fixture = Fixture::synced();
+    monolit(&fixture.ws, &["feature", "start", "orders-v2", "backend"]);
+    commit(&fixture.clone_dir("backend"), "ORDERS.md", "orders api\n");
+
+    let output = fixture.monolit_gh_output(&["feature", "pr", "orders-v2"]);
+    assert!(!output.status.success());
+    assert!(
+        stderr_of(&output).contains("write the Summary section of features/orders-v2.md first"),
+        "{}",
+        stderr_of(&output)
+    );
+    assert!(fixture.pull_requests().is_empty());
+    assert_eq!(fixture.upstream_branch("backend", "orders-v2"), "");
+}
+
+#[test]
+fn feature_status_and_finish_follow_each_pull_request() {
+    let fixture = orders_feature();
+    let output = fixture.monolit_gh(&["feature", "status"]);
+    assert!(output.starts_with("orders-v2\n"), "{output}");
+    assert!(
+        row(&output, "backend").contains("1 commit(s), not pushed"),
+        "{output}"
+    );
+    assert!(row(&output, "backend").ends_with("none"), "{output}");
+    assert!(
+        row(&output, "py-client").contains("0 commit(s), not pushed"),
+        "{output}"
+    );
+
+    fixture.monolit_gh(&["feature", "pr", "orders-v2"]);
+    // On GitHub: backend's pull request is squash-merged; CI fails on frontend's.
+    fixture.update_pull_request(1, |pr| pr["state"] = json!("MERGED"));
+    fixture.update_pull_request(2, |pr| {
+        pr["statusCheckRollup"] = json!([{"conclusion": "FAILURE"}])
+    });
+    fixture.push_upstream("backend", "ORDERS.md", "orders api\n");
+
+    let output = fixture.monolit_gh(&["feature", "status", "orders-v2"]);
+    assert!(
+        row(&output, "backend").contains("1 commit(s), pushed"),
+        "{output}"
+    );
+    assert!(
+        row(&output, "backend").ends_with("#1 merged  https://github.example/acme/backend/pull/1"),
+        "{output}"
+    );
+    assert!(
+        row(&output, "frontend").ends_with(
+            "#2 draft, checks failing, review required  https://github.example/acme/frontend/pull/2"
+        ),
+        "{output}"
+    );
+
+    let output = fixture.monolit_gh(&["feature", "finish", "orders-v2"]);
+    assert!(
+        row(&output, "backend").ends_with("#1 merged; branch deleted"),
+        "{output}"
+    );
+    assert!(
+        row(&output, "frontend").ends_with("#2 is draft; branch kept"),
+        "{output}"
+    );
+    assert!(
+        row(&output, "py-client").ends_with("no pull request; branch kept"),
+        "{output}"
+    );
+    assert_eq!(current_branch(&fixture.clone_dir("backend")), "main");
+    assert_eq!(
+        git(
+            &fixture.clone_dir("backend"),
+            &["branch", "--list", "orders-v2"]
+        ),
+        ""
+    );
+    assert_eq!(current_branch(&fixture.clone_dir("frontend")), "orders-v2");
+
+    let output = monolit(&fixture.ws, &["sync"]);
+    assert!(
+        row(&output, "backend").ends_with("fast-forwarded 1 commit(s)"),
+        "merged work arrives with sync:\n{output}"
+    );
+}
+
+#[test]
+fn finish_keeps_any_branch_holding_work_the_merge_did_not_include() {
+    let fixture = orders_feature();
+    fixture.monolit_gh(&["feature", "pr", "orders-v2"]);
+    fixture.update_pull_request(1, |pr| pr["state"] = json!("MERGED"));
+    fixture.update_pull_request(2, |pr| pr["state"] = json!("MERGED"));
+    commit(
+        &fixture.clone_dir("backend"),
+        "LATE.md",
+        "committed after the merge\n",
+    );
+    fs::write(
+        fixture.clone_dir("frontend").join("ORDERS.md"),
+        "uncommitted edit\n",
+    )
+    .unwrap();
+
+    let output = fixture.monolit_gh(&["feature", "finish", "orders-v2"]);
+    assert!(
+        row(&output, "backend")
+            .ends_with("#1 merged, but the branch has commits it did not include; branch kept"),
+        "{output}"
+    );
+    assert!(
+        row(&output, "frontend").ends_with("#2 merged; branch kept because of uncommitted changes"),
+        "{output}"
+    );
+    assert_eq!(current_branch(&fixture.clone_dir("backend")), "orders-v2");
+    assert_eq!(current_branch(&fixture.clone_dir("frontend")), "orders-v2");
+
+    // Asking for pull requests again does not reopen merged work, but late commits get a new one.
+    let output = fixture.monolit_gh(&["feature", "pr", "orders-v2"]);
+    assert!(
+        row(&output, "frontend").contains("#2 already merged"),
+        "{output}"
+    );
+    assert!(
+        row(&output, "backend").contains("https://github.example/acme/backend/pull/3"),
+        "{output}"
+    );
+}
+
+#[test]
+fn a_rebased_feature_needs_force_to_update_its_pull_request() {
+    let fixture = orders_feature();
+    fixture.monolit_gh(&["feature", "pr", "orders-v2"]);
+    fixture.push_upstream("backend", "README.md", "# backend\n\nMoved on.\n");
+    monolit(&fixture.ws, &["sync", "--rebase"]);
+    let rebased = git(&fixture.clone_dir("backend"), &["rev-parse", "orders-v2"]);
+
+    let output = fixture.monolit_gh_output(&["feature", "pr", "orders-v2"]);
+    assert!(
+        !output.status.success(),
+        "a plain push of a rebased branch is rejected"
+    );
+    assert!(
+        stderr_of(&output).contains("if the branch was rebased, rerun with --force"),
+        "{}",
+        stderr_of(&output)
+    );
+    assert_ne!(fixture.upstream_branch("backend", "orders-v2"), rebased);
+
+    fixture.monolit_gh(&["feature", "pr", "orders-v2", "--force"]);
+    assert_eq!(fixture.upstream_branch("backend", "orders-v2"), rebased);
+    assert_eq!(
+        fixture.pull_requests().len(),
+        2,
+        "the same pull requests carry on"
+    );
+    let output = fixture.monolit_gh(&["feature", "status", "orders-v2"]);
+    let backend = row(&output, "backend");
+    assert!(
+        backend.contains("1 commit(s), pushed") && backend.contains("#1 draft"),
+        "{output}"
+    );
+}
+
+// ---- dependencies, linking and artifacts ----
+
+fn append(path: &Path, text: &str) {
+    let existing = fs::read_to_string(path).unwrap();
+    fs::write(path, existing + text).unwrap();
+}
+
+#[test]
+fn deps_shows_the_git_pin_and_how_far_it_has_fallen_behind() {
+    let fixture = Fixture::synced();
+    let pinned = git(
+        &fixture.clone_dir("shared-lib"),
+        &["rev-parse", "--short=7", "HEAD"],
+    );
+
+    let output = monolit(&fixture.ws, &["deps"]);
+    let backend = row(&output, "backend");
+    assert!(backend.contains("shared-lib"), "{output}");
+    assert!(
+        backend.ends_with(&format!("Cargo git pin {pinned}, level with origin/main")),
+        "{output}"
+    );
+
+    fixture.push_upstream("shared-lib", "README.md", "# shared-lib\n\nMoved on.\n");
+    monolit(&fixture.ws, &["sync"]);
+    let output = monolit(&fixture.ws, &["deps"]);
+    assert!(
+        row(&output, "backend").ends_with(&format!(
+            "Cargo git pin {pinned}, 1 commit(s) behind origin/main"
+        )),
+        "{output}"
+    );
+}
+
+#[test]
+fn the_map_says_how_the_repos_connect() {
+    let fixture = Fixture::synced();
+    fixture.declare_artifact("command = \"cat README.md\"");
+    monolit(&fixture.ws, &["map"]);
+    let pinned = git(
+        &fixture.clone_dir("shared-lib"),
+        &["rev-parse", "--short=7", "HEAD"],
+    );
+
+    let index = fixture.read("CLAUDE.md");
+    let uses = format!(
+        "- `backend/` uses `shared-lib` from `shared-lib/` (Cargo, git pin `{pinned}`; declared in `backend/Cargo.toml`)\n"
+    );
+    assert!(index.contains(&uses), "{index}");
+    assert!(
+        index.contains(
+            "- `backend/` generates the `openapi` artifact (`cat README.md`); copies are kept in `frontend/openapi.json`, `py-client/openapi.json`\n"
+        ),
+        "{index}"
+    );
+
+    let backend = fixture.read(".claude/rules/monolit-backend.md");
+    assert!(
+        backend.contains("## Connections to other repos\n\n- Depends on `shared-lib` from `shared-lib/` (Cargo, git pin"),
+        "{backend}"
+    );
+    assert!(
+        backend.contains("- Generates the `openapi` artifact (`cat README.md`)"),
+        "{backend}"
+    );
+
+    let library = fixture.read(".claude/rules/monolit-shared-lib.md");
+    assert!(
+        library.contains("- Used by `backend/`: it requires `shared-lib`"),
+        "{library}"
+    );
+
+    let frontend = fixture.read(".claude/rules/monolit-frontend.md");
+    assert!(
+        frontend.contains(
+            "- `frontend/openapi.json` is a copy of the `openapi` artifact generated by `backend/`. Do not edit it by hand"
+        ),
+        "{frontend}"
+    );
+    let py_client = fixture.read(".claude/rules/monolit-py-client.md");
+    assert!(
+        py_client.contains("`py-client/openapi.json` is a copy"),
+        "{py_client}"
+    );
+}
+
+#[test]
+fn link_makes_a_rust_consumer_build_against_the_sibling_clone() {
+    let fixture = Fixture::synced();
+    let (library, backend) = (
+        fixture.clone_dir("shared-lib"),
+        fixture.clone_dir("backend"),
+    );
+    // One uncommitted change across two repos: the library gains a function and the backend calls it.
+    append(
+        &library.join("src/model.rs"),
+        "\npub fn shout(name: &str) -> String {\n    name.to_uppercase()\n}\n",
+    );
+    append(
+        &backend.join("src/routes.rs"),
+        "\npub fn loud_health() -> String {\n    shared_lib::model::shout(health())\n}\n",
+    );
+    assert!(
+        !fixture.cargo_build(&backend),
+        "unlinked, the backend sees only the pinned library"
+    );
+
+    let output = monolit(&fixture.ws, &["link"]);
+    assert!(row(&output, "backend").ends_with("shared-lib/"), "{output}");
+    assert!(
+        fixture.cargo_build(&backend),
+        "linked, it builds against the clone next door"
+    );
+    assert_eq!(
+        git(&backend, &["status", "--porcelain"]),
+        "M src/routes.rs",
+        "linking changes nothing tracked in the consumer"
+    );
+    assert!(monolit(&fixture.ws, &["status"]).contains("local linking is on"));
+    let top_level = git(
+        &fixture.ws,
+        &["status", "--porcelain", "--untracked-files=all"],
+    );
+    assert!(
+        !top_level.contains(".cargo"),
+        "the patch file is local state, not a workspace file:\n{top_level}"
+    );
+
+    monolit(&fixture.ws, &["unlink"]);
+    assert!(!fixture.ws.join(".cargo").exists());
+    assert!(
+        !fixture.cargo_build(&backend),
+        "unlinked again, the pin is back in force"
+    );
+}
+
+#[test]
+fn link_leaves_a_cargo_config_it_did_not_write_alone() {
+    let fixture = Fixture::synced();
+    fs::create_dir(fixture.ws.join(".cargo")).unwrap();
+    fs::write(fixture.ws.join(".cargo/config.toml"), "[build]\njobs = 2\n").unwrap();
+
+    let output = monolit_output(&fixture.ws, &["link"]);
+    assert!(
+        stderr_of(&output).contains("was not written by monolit"),
+        "{}",
+        stderr_of(&output)
+    );
+    assert!(monolit(&fixture.ws, &["unlink"]).contains("local linking is not on"));
+    assert_eq!(fixture.read(".cargo/config.toml"), "[build]\njobs = 2\n");
+}
+
+#[test]
+fn artifact_check_and_update_keep_copies_in_step_with_the_producer() {
+    let fixture = Fixture::synced();
+    // A stand-in generator: the "spec" is backend's README in capitals.
+    fixture.declare_artifact("command = \"tr a-z A-Z < README.md\"");
+    let generated = fixture.read("backend/README.md").to_uppercase();
+
+    let output = monolit_output(&fixture.ws, &["artifact", "check"]);
+    assert!(!output.status.success(), "stale copies fail the check");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        row(&stdout, "openapi").contains("frontend/openapi.json"),
+        "{stdout}"
+    );
+    assert_eq!(stdout.matches("out of date").count(), 2, "{stdout}");
+
+    let output = monolit(&fixture.ws, &["artifact", "update"]);
+    assert_eq!(output.matches("updated").count(), 2, "{output}");
+    assert_eq!(fixture.read("frontend/openapi.json"), generated);
+    assert_eq!(fixture.read("py-client/openapi.json"), generated);
+    let output = monolit(&fixture.ws, &["artifact", "check"]);
+    assert_eq!(output.matches("in step").count(), 2, "{output}");
+
+    // The producer's working tree is the source, so an uncommitted change already counts.
+    fs::write(fixture.clone_dir("backend").join("README.md"), "new api\n").unwrap();
+    assert!(
+        !monolit_output(&fixture.ws, &["artifact", "check"])
+            .status
+            .success()
+    );
+    monolit(&fixture.ws, &["artifact", "update"]);
+    assert_eq!(fixture.read("frontend/openapi.json"), "NEW API\n");
+    assert_eq!(
+        git(&fixture.clone_dir("frontend"), &["status", "--porcelain"]),
+        "M openapi.json",
+        "the regenerated copy is an ordinary pending change in the consumer"
+    );
+}
+
+#[test]
+fn an_artifact_can_be_a_file_and_bad_declarations_are_refused() {
+    let fixture = Fixture::synced();
+    let original = fixture.read("monolit.toml");
+    fixture.declare_artifact("path = \"README.md\"");
+    fs::remove_file(fixture.ws.join("frontend/openapi.json")).unwrap();
+
+    let output = monolit_output(&fixture.ws, &["artifact", "check"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("missing") && stdout.contains("out of date"),
+        "{stdout}"
+    );
+    monolit(&fixture.ws, &["artifact", "update"]);
+    assert_eq!(
+        fixture.read("frontend/openapi.json"),
+        fixture.read("backend/README.md")
+    );
+
+    let declare = |artifact: &str| {
+        fs::write(
+            fixture.ws.join("monolit.toml"),
+            format!("{original}\n[[artifacts]]\nname = \"spec\"\n{artifact}\n"),
+        )
+        .unwrap();
+        stderr_of(&monolit_output(&fixture.ws, &["artifact", "check"]))
+    };
+    let failing = declare(
+        "from = \"backend\"\ncommand = \"echo broken >&2; exit 3\"\ncopies = [\"frontend/spec.json\"]",
+    );
+    assert!(
+        failing.contains("cannot produce the spec artifact") && failing.contains("broken"),
+        "{failing}"
+    );
+    let escaping =
+        declare("from = \"backend\"\npath = \"README.md\"\ncopies = [\"../outside.json\"]");
+    assert!(
+        escaping.contains("must be a path inside one of the repos"),
+        "{escaping}"
+    );
+    let unknown =
+        declare("from = \"nowhere\"\npath = \"README.md\"\ncopies = [\"frontend/spec.json\"]");
+    assert!(
+        unknown.contains("which is not a repo in this workspace"),
+        "{unknown}"
+    );
+    let both = declare(
+        "from = \"backend\"\npath = \"README.md\"\ncommand = \"true\"\ncopies = [\"frontend/spec.json\"]",
+    );
+    assert!(both.contains("give either `command` or `path`"), "{both}");
+}
+
+#[test]
+fn feature_pr_lists_dependent_pull_requests_in_merge_order() {
+    let fixture = Fixture::synced();
+    monolit(
+        &fixture.ws,
+        &["feature", "start", "louder", "backend", "shared-lib"],
+    );
+    commit(
+        &fixture.clone_dir("backend"),
+        "NOTES.md",
+        "calls the new library function\n",
+    );
+    commit(
+        &fixture.clone_dir("shared-lib"),
+        "NOTES.md",
+        "adds a function\n",
+    );
+    fs::write(
+        fixture.ws.join("features/louder.md"),
+        "# Louder health\n\n## Summary\n\nShout the health status.\n",
+    )
+    .unwrap();
+
+    fixture.monolit_gh(&["feature", "pr", "louder"]);
+    // backend's pull request was opened first, but shared-lib's has to merge first.
+    let prs = fixture.pull_requests();
+    assert_eq!(prs[0]["repo"], "backend");
+    let body = prs[0]["body"].as_str().unwrap();
+    assert!(
+        body.contains(
+            "spans 2 repositories. Merge in this order:\n\n1. https://github.example/acme/shared-lib/pull/2\n2. https://github.example/acme/backend/pull/1 (this pull request)\n"
+        ),
+        "{body}"
+    );
+}
