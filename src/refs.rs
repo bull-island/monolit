@@ -79,10 +79,34 @@ fn grep(ws: &Workspace, repo: &str, name: &str) -> Result<Vec<String>> {
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
-    Ok(String::from_utf8_lossy(&output.stdout)
+    let mut lines: Vec<String> = String::from_utf8_lossy(&output.stdout)
         .lines()
         .map(str::to_string)
-        .collect())
+        .collect();
+    // Code first, then tests, then prose: the first lines shown are the ones
+    // most likely to need changing. The sort is stable, so files stay together.
+    lines.sort_by_key(|line| kind(line.split(':').next().unwrap_or_default()));
+    Ok(lines)
+}
+
+/// 0 for source code, 1 for tests and examples, 2 for documentation.
+fn kind(path: &str) -> u8 {
+    let lower = path.to_lowercase();
+    let prose = [".md", ".mdx", ".rst", ".txt", ".html", ".adoc"];
+    if prose.iter().any(|extension| lower.ends_with(extension))
+        || lower.split('/').any(|step| step == "docs" || step == "doc")
+    {
+        2
+    } else if lower.split(['/', '.', '_', '-']).any(|part| {
+        matches!(
+            part,
+            "test" | "tests" | "spec" | "bench" | "benches" | "benchmarks" | "examples"
+        )
+    }) {
+        1
+    } else {
+        0
+    }
 }
 
 /// `path:line:text` with the text trimmed and cut to a readable length.
@@ -107,6 +131,11 @@ mod tests {
             shorten("src/a.rs:7:    let x = y;"),
             "src/a.rs:7: let x = y;"
         );
+        assert_eq!(kind("src/client.py"), 0);
+        assert_eq!(kind("tests/test_client.py"), 1);
+        assert_eq!(kind("src/index.test.ts"), 1);
+        assert_eq!(kind("docs/en/index.md"), 2);
+        assert_eq!(kind("README.md"), 2);
         let long = format!("a.js:1:{}", "x".repeat(500));
         assert_eq!(shorten(&long).len(), "a.js:1: ".len() + MAX_LINE_CHARS + 3);
     }

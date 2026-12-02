@@ -29,7 +29,10 @@ pub fn suggest(ws: &Workspace) -> Result<()> {
             "Repos that depend on each other in a circle",
             cycles(&links),
         ),
-        ("Outside packages at different versions", outside(&repos)),
+        (
+            "Outside packages at different major versions",
+            outside(&repos),
+        ),
     ];
     sections.retain(|(_, suggestions)| !suggestions.is_empty());
     if sections.is_empty() {
@@ -95,7 +98,7 @@ fn mixed(links: &[Link]) -> Vec<String> {
             .insert(&link.consumer);
     }
     ways.into_iter()
-        .filter(|(_, ways)| ways.len() > 1)
+        .filter(|(_, ways)| across_repos(ways))
         .map(|((producer, name), ways)| {
             format!(
                 "{name} from {producer}: {}. Agree on one, so every consumer builds against the same code.",
@@ -103,6 +106,32 @@ fn mixed(links: &[Link]) -> Vec<String> {
             )
         })
         .collect()
+}
+
+/// Whether more than one repo is involved, and they do not all ask the same way.
+/// Different requirements inside one repo are that repo's own business.
+fn across_repos(ways: &BTreeMap<String, BTreeSet<&str>>) -> bool {
+    let repos: BTreeSet<&str> = ways.values().flatten().copied().collect();
+    ways.len() > 1 && repos.len() > 1
+}
+
+/// The part of a version requirement that a breaking release changes: the
+/// first number, or the first two when the first is 0. `None` when it has no
+/// number, as a git requirement does not.
+fn breaking_version(requirement: &Requirement) -> Option<String> {
+    let Requirement::Version { spec, .. } = requirement else {
+        return None;
+    };
+    let start = spec.find(|c: char| c.is_ascii_digit())?;
+    let mut numbers = spec[start..]
+        .split(|c: char| !c.is_ascii_digit() && c != '.')
+        .next()?
+        .split('.');
+    let major = numbers.next()?;
+    Some(match (major, numbers.next()) {
+        ("0", Some(minor)) if !minor.is_empty() => format!("0.{minor}"),
+        _ => major.to_string(),
+    })
 }
 
 /// "`1.0` in a, b; `2.0` in c"
@@ -158,35 +187,55 @@ fn cycles(links: &[Link]) -> Vec<String> {
         .collect()
 }
 
-/// Packages from outside the workspace that several repos require differently.
+/// Packages from outside the workspace that repos require at versions a
+/// breaking release apart. Smaller differences are too common to be worth reading.
 fn outside(repos: &[(&str, &Packages)]) -> Vec<String> {
     let internal = |ecosystem: Ecosystem, name: &str| {
         repos
             .iter()
             .any(|(_, packages)| packages.provides(ecosystem, name))
     };
-    let mut ways: BTreeMap<(Ecosystem, &str), BTreeMap<String, BTreeSet<&str>>> = BTreeMap::new();
+    type Ways<'a> = BTreeMap<(String, String), BTreeSet<&'a str>>;
+    let mut ways: BTreeMap<(Ecosystem, &str), Ways> = BTreeMap::new();
     for (repo, packages) in repos {
         for dependency in packages.depends() {
+            let Some(version) = breaking_version(&dependency.requirement) else {
+                continue;
+            };
             if !internal(dependency.ecosystem, &dependency.name) {
                 ways.entry((dependency.ecosystem, &dependency.name))
                     .or_default()
-                    .entry(dependency.requirement.describe())
+                    .entry((version, dependency.requirement.describe()))
                     .or_default()
                     .insert(repo);
             }
         }
     }
-    // Different requirements inside one repo are that repo's own business.
     ways.retain(|_, ways| {
-        let repos: BTreeSet<&str> = ways.values().flatten().copied().collect();
-        ways.len() > 1 && repos.len() > 1
+        let mut versions: BTreeMap<&str, BTreeSet<&String>> = BTreeMap::new();
+        for ((version, _), repos) in ways.iter() {
+            for repo in repos {
+                versions.entry(repo).or_default().insert(version);
+            }
+        }
+        // A repo that itself spans several versions has no one version to compare.
+        let settled: BTreeSet<&String> = versions
+            .values()
+            .filter(|versions| versions.len() == 1)
+            .flatten()
+            .copied()
+            .collect();
+        settled.len() > 1
     });
     let total = ways.len();
     let mut suggestions: Vec<String> = ways
         .into_iter()
         .take(MAX_OUTSIDE_PACKAGES)
         .map(|((ecosystem, name), ways)| {
+            let ways = ways
+                .into_iter()
+                .map(|((_, how), repos)| (how, repos))
+                .collect();
             format!("{name} ({}): {}", ecosystem.label(), by_requirement(&ways))
         })
         .collect();
@@ -246,5 +295,21 @@ mod tests {
             ]
         );
         assert!(mixed(&links[..1]).is_empty());
+    }
+
+    #[test]
+    fn the_breaking_part_of_a_version_requirement() {
+        let version = |spec: &str| {
+            breaking_version(&Requirement::Version {
+                spec: spec.to_string(),
+                registry: None,
+            })
+        };
+        assert_eq!(version("1.0.219").as_deref(), Some("1"));
+        assert_eq!(version("^22.13.10").as_deref(), Some("22"));
+        assert_eq!(version(">=0.27.0,<0.29.0").as_deref(), Some("0.27"));
+        assert_eq!(version("0.26").as_deref(), Some("0.26"));
+        assert_eq!(version("<=1.8").as_deref(), Some("1"));
+        assert_eq!(version("*"), None);
     }
 }

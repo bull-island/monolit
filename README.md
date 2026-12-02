@@ -101,7 +101,7 @@ requests are listed in merge order, producers first.
 `monolit deps --suggest` lists what could be tidied: git pins that have fallen
 behind or are missing, one package required in different ways by different
 repos, repos that depend on each other in a circle, and outside packages
-required at different versions. The generated instructions tell Claude to
+required a breaking version apart. The generated instructions tell Claude to
 present these as suggestions and not to act on them unasked.
 
 Files copied between repos, such as a generated API spec, are declared:

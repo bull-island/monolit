@@ -2113,7 +2113,7 @@ fn deps_suggest_points_out_stale_pins_and_mixed_versions() {
 Git pins:
 - backend pins shared-lib at {pinned}, 1 commit(s) behind shared-lib's origin/main (backend/Cargo.toml). Move the pin; `monolit test backend` then checks it.
 
-Outside packages at different versions:
+Outside packages at different major versions:
 - pytest (Python): version `>=7` in frontend; version `>=8` in py-client
 "
         )

@@ -201,12 +201,15 @@ pub fn test(ws: &Workspace, seeds: &[String], options: &Options) -> Result<Outco
     if !options.quiet {
         print_table(["repo", "why", "runs"], &rows);
     }
-    for note in &notes {
-        println!("{note}");
-    }
     let anything_to_run = steps
         .iter()
         .any(|step| step.command.is_some() && !step.passed_before && !step.failed_before);
+    // A quiet run that runs nothing has nothing for the notes to explain.
+    if anything_to_run || !options.quiet {
+        for note in &notes {
+            println!("{note}");
+        }
+    }
     let link_for_run = needs_link && !links::is_linked(ws) && anything_to_run;
     if options.dry_run {
         if link_for_run {
