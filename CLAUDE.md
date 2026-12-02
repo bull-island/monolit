@@ -4,6 +4,9 @@ A Rust CLI that makes a directory of ordinary git clones workable as one
 workspace. `README.md` describes every command and holds the roadmap; read its
 Roadmap section before starting new work.
 
+`OPINIONS.md` is a frank assessment of whether the project is worth building,
+and what in it is unproven. Read it before proposing or adding features.
+
 ## Commands
 
 - Test: `cargo test` (unit tests, plus end-to-end tests that run the real binary against fixture repos)

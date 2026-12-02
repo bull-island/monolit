@@ -1,7 +1,9 @@
 # Handoff: first trial on a real workspace
 
 Written 2026-12-02 on the development laptop, for a Claude Code session on the
-laptop that holds the real repos. Read `CLAUDE.md` and `README.md` first.
+laptop that holds the real repos. Read `CLAUDE.md`, `README.md` and
+`OPINIONS.md` first; the last says what is unproven and why this trial decides
+what stays.
 
 ## This repo is public
 
