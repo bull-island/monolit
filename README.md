@@ -26,8 +26,26 @@ them without reading everything.
 ## Install
 
 ```sh
-cargo install --path .
+cargo install --git https://github.com/bull-island/monolit   # needs Rust: https://rustup.rs
+cargo install --path .                                       # or, from a clone of this repo
 ```
+
+### First run on a folder of clones you already have
+
+```sh
+cd ~/work                # the folder that holds your clones
+monolit init             # adopts every clone found here; writes monolit.toml
+monolit sync             # fetch, record commits, generate the map
+monolit deps             # which repo uses which package from which other repo
+monolit status
+```
+
+What this touches: `init` and `sync` write only at the top level of the folder
+(`monolit.toml`, `monolit.lock`, `CLAUDE.md`, `.claude/rules/`, `.gitignore`,
+`.ignore`, `.monolit/`), and make the folder a git repo of its own if it is not
+one. Inside your clones, `sync` fetches, and fast-forwards a checkout only when
+it is clean and on its tracked branch; branches with work on them are reported,
+not moved. No file is added to any clone and nothing is pushed.
 
 ## Use
 
