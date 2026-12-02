@@ -15,6 +15,7 @@ mod manifest;
 mod map;
 mod refs;
 mod schedule;
+mod suggest;
 mod symbols;
 mod sync;
 mod testing;
@@ -98,7 +99,11 @@ enum Command {
         command: FeatureCommand,
     },
     /// Show which repos depend on which, and how far each git pin has fallen behind
-    Deps,
+    Deps {
+        /// List ways the dependencies could be tidied instead: stale pins, mixed versions, cycles
+        #[arg(long)]
+        suggest: bool,
+    },
     /// Make Rust consumers build against the sibling clones of what they depend on
     Link,
     /// Undo `link`: consumers build against the versions they declare again
@@ -257,7 +262,8 @@ fn run(command: Command) -> Result<ExitCode> {
         Command::Find { query } => map::find(&Workspace::discover()?, &query)?,
         Command::Refs { name } => refs::refs(&Workspace::discover()?, &name)?,
         Command::Feature { command } => run_feature(&Workspace::discover()?, command)?,
-        Command::Deps => links::deps(&Workspace::discover()?)?,
+        Command::Deps { suggest: true } => suggest::suggest(&Workspace::discover()?)?,
+        Command::Deps { suggest: false } => links::deps(&Workspace::discover()?)?,
         Command::Link => links::link(&Workspace::discover()?)?,
         Command::Unlink => links::unlink(&Workspace::discover()?)?,
         Command::Test {

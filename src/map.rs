@@ -564,6 +564,10 @@ fn write_index(root: &Path, rows: &[String], connections: &[String], layout: boo
          and of every repo that depends on them, and skips any that already passed in their \
          current state. Add `--quiet` to see only the end of what failed, with full output kept \
          in `.monolit/test-logs/`; `--dry-run` shows the plan.\n\
+         - `monolit deps --suggest` lists ways the dependencies between repos could be tidied: \
+         stale git pins, one package required at different versions, repos that depend on each \
+         other in a circle. When it is relevant to the work, or the user asks about cleaning up, \
+         run it and present what it finds as suggestions; do not act on them unasked.\n\
          - `monolit status` shows each repo's branch and distance from upstream; `monolit sync` \
          updates every repo and this map.\n\
          - A change that spans repos is a feature: the same branch name in each repo it touches, \

@@ -2083,3 +2083,39 @@ shared-lib/src/validate.rs:46: assert_eq!(validate_name(\"widget\"), Ok(()));
         "no use of \"validate_nam\" in any repo\n"
     );
 }
+
+// ---- deps --suggest ----
+
+#[test]
+fn deps_suggest_points_out_stale_pins_and_mixed_versions() {
+    let fixture = Fixture::synced();
+    assert_eq!(
+        monolit(&fixture.ws, &["deps", "--suggest"]),
+        "nothing to suggest: the dependencies between repos are consistent\n"
+    );
+
+    let pinned = git(
+        &fixture.clone_dir("shared-lib"),
+        &["rev-parse", "--short=7", "HEAD"],
+    );
+    fixture.push_upstream("shared-lib", "README.md", "# shared-lib\n\nUpdated.\n");
+    fixture.push_upstream(
+        "frontend",
+        "pyproject.toml",
+        "[project]\nname = \"frontend-tools\"\nversion = \"0.1.0\"\ndependencies = [\"pytest>=7\"]\n",
+    );
+    monolit(&fixture.ws, &["sync"]);
+
+    assert_eq!(
+        monolit(&fixture.ws, &["deps", "--suggest"]),
+        format!(
+            "\
+Git pins:
+- backend pins shared-lib at {pinned}, 1 commit(s) behind shared-lib's origin/main (backend/Cargo.toml). Move the pin; `monolit test backend` then checks it.
+
+Outside packages at different versions:
+- pytest (Python): version `>=7` in frontend; version `>=8` in py-client
+"
+        )
+    );
+}

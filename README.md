@@ -53,7 +53,7 @@ existing top-level git repo is kept; otherwise one is created. Inside a clone,
 | `map` | Regenerate the code map from the lock. |
 | `find <name>` | File, line and signature of matching definitions, across all repos. |
 | `refs <name>` | Every use of a name across all repos, counted per repo. Whole-word text search of the working trees. |
-| `deps` | Which repos depend on which, and how far each git pin is behind. |
+| `deps [--suggest]` | Which repos depend on which, and how far each git pin is behind. `--suggest` lists what could be tidied. |
 | `test [--dry-run] [--force] [--quiet] [repo...]` | Test the repos a local change can reach, skipping what already passed. |
 | `link` / `unlink` | Make Rust consumers build against the sibling clones, and undo it. |
 | `artifact check` / `update` | Compare, or regenerate, copies of files one repo generates for others. |
@@ -97,6 +97,12 @@ monolit reads `Cargo.toml`, `package.json` and `pyproject.toml`. When one repo
 requires a package another publishes, that is a dependency: `monolit deps`
 lists them, the map tells an agent what a change affects, and a feature's pull
 requests are listed in merge order, producers first.
+
+`monolit deps --suggest` lists what could be tidied: git pins that have fallen
+behind or are missing, one package required in different ways by different
+repos, repos that depend on each other in a circle, and outside packages
+required at different versions. The generated instructions tell Claude to
+present these as suggestions and not to act on them unasked.
 
 Files copied between repos, such as a generated API spec, are declared:
 

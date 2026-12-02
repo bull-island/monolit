@@ -53,7 +53,7 @@ pub enum Requirement {
 }
 
 impl Requirement {
-    fn describe(&self) -> String {
+    pub fn describe(&self) -> String {
         match self {
             Self::Version {
                 spec,
@@ -427,19 +427,36 @@ pub fn resolve(repos: &[(&str, &Packages)]) -> Vec<Link> {
     links
 }
 
-/// The links between the repos, as of the commits in the lock.
-pub fn detect(ws: &Workspace) -> Result<Vec<Link>> {
+impl Packages {
+    /// Everything the repo requires, from other repos or from outside.
+    pub fn depends(&self) -> &[Dependency] {
+        &self.depends
+    }
+
+    pub fn provides(&self, ecosystem: Ecosystem, name: &str) -> bool {
+        self.provides.contains_key(&(ecosystem, name.to_string()))
+    }
+}
+
+/// What every repo publishes and requires, as of the commits in the lock.
+pub fn scan_all(ws: &Workspace) -> Result<Vec<(String, Packages)>> {
     let lock = ws.lock()?;
     let mut scanned = Vec::new();
     for (name, entry) in &lock.repos {
         if ws.manifest.repos.contains_key(name) {
             let mut tree = Tree::open(&ws.root.join(name), &entry.commit)?;
-            scanned.push((name.as_str(), scan(&mut tree)));
+            scanned.push((name.clone(), scan(&mut tree)));
         }
     }
+    Ok(scanned)
+}
+
+/// The links between the repos, as of the commits in the lock.
+pub fn detect(ws: &Workspace) -> Result<Vec<Link>> {
+    let scanned = scan_all(ws)?;
     let repos: Vec<(&str, &Packages)> = scanned
         .iter()
-        .map(|(name, packages)| (*name, packages))
+        .map(|(name, packages)| (name.as_str(), packages))
         .collect();
     Ok(resolve(&repos))
 }
