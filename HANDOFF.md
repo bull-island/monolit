@@ -15,22 +15,28 @@ reproduce it with the fixtures in `fixtures/repos/`.
 
 ## Where things stand
 
-Everything in the README is built, and `cargo test` passes (44 unit and 48
-end-to-end tests). All of it has only ever run against the four small fixture
-repos. Nothing has been tried on a real workspace, so expect rough edges.
+Everything in the README is built, and `cargo test` passes (45 unit and 48
+end-to-end tests) against four small fixture repos.
 
-Never exercised for real:
+Beyond the fixtures, one sandbox trial ran on ten public Python, TypeScript and
+Rust repos (about 5,800 files, cloned from GitHub). There, `init`, parallel
+`sync`, the map, `deps`, `find`, `refs`, test selection and Python linking all
+worked, and three rough edges were fixed. The benchmark was also re-run;
+`OPINIONS.md` has the numbers. In short: the map saves turns, not tokens, and
+the leaner map is now the default.
 
+Still never exercised for real:
+
+- **The owner's actual repos.** Everything above is public code.
 - **The after-turn test hook** (`monolit hook install --test`). Its command
   was run through a shell in tests, never by a live Claude Code session.
 - **The session-start hook** (`monolit hook install`). Same.
 - **Failing instead of waiting on a credential prompt**, in the scheduled sync
-  and the hooks. The fixtures use local `file://` remotes that never prompt.
-- **Parallel sync** against a network remote.
-- **Python linking in `monolit test`** on a real package. It puts the
-  producer's source directory on `PYTHONPATH`, which covers pure-Python code
-  only.
-- **The code map** on large repos (the fixtures are a few files each).
+  and the hooks. Every remote tried so far was public or local.
+- **Rust linking and artifacts** outside the fixtures.
+
+Known and not fixed: with `[map] layout = true`, a repo map fills its space in
+alphabetical order, so a `benchmarks/` directory can crowd out the main package.
 
 ## The trial
 
@@ -103,5 +109,14 @@ anything private.
   rewriting or importing. Colleagues must not have to change anything.
 - **JavaScript and TypeScript linking is deferred** until `monolit deps` on
   the real repos shows it is needed.
+- **Nothing new goes into the agent's standing context.** The benchmark showed
+  text loaded every turn costs more than it saves, while on-demand lookups
+  (`monolit find`) help. Any future index, such as a function-level call
+  graph, stays on disk and is queried by a command.
+- **A call graph would come from existing indexers, not be written here.**
+  SCIP (`scip-code/scip`) is the candidate; its TypeScript and C++ indexers are
+  maintained, the Python one has no releases, and each needs real setup. Build
+  it only if the trial shows agents getting "what breaks if I change this"
+  wrong.
 - **Offered and not chosen:** running any command across repos, and caching
   lint and build the way tests are cached.

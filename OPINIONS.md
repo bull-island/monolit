@@ -33,7 +33,8 @@ Worth trying. Not yet proven. The first trial on a real workspace
 - **It grew fast.** Most commands were added in one day. Several were built
   on a guess, not on an observed need:
   - `refs` overlaps with a plain search.
-  - `deps --suggest` may be noise on real repos.
+  - `deps --suggest` was mostly noise on public repos until it was cut down to
+    breaking-version differences; it may still be noise on real ones.
   - `schedule`, the session-start hook and the after-turn hook are three ways
     to run things in the background; a workspace probably wants one or two.
 - **One maintainer.** It is a Rust tool of several thousand lines that only
