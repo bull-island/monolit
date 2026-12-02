@@ -29,6 +29,10 @@ struct Step<'a> {
     fingerprint: String,
     /// The tests already passed with this fingerprint, so they need not run.
     passed_before: bool,
+    /// Source directories of local producers to put on `PYTHONPATH`, relative
+    /// to the workspace root. Entries there come before installed packages, so
+    /// a Python consumer imports the sibling clone without anything being installed.
+    python_path: Vec<String>,
 }
 
 /// Test the repos with local changes, or `seeds` when given, and every repo
@@ -65,6 +69,7 @@ pub fn test(ws: &Workspace, seeds: &[String], dry_run: bool, force: bool) -> Res
     // A consumer's tests only see a local change in its producer when the two are linked.
     let mut notes = BTreeSet::new();
     let mut needs_link = false;
+    let mut python_paths: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
     for link in &links {
         if !selected.contains(link.consumer.as_str()) || !selected.contains(link.producer.as_str())
         {
@@ -72,6 +77,15 @@ pub fn test(ws: &Workspace, seeds: &[String], dry_run: bool, force: bool) -> Res
         }
         if link.dependency.ecosystem == Ecosystem::Cargo {
             needs_link = true;
+        } else if link.dependency.ecosystem == Ecosystem::Python {
+            python_paths
+                .entry(link.consumer.as_str())
+                .or_default()
+                .insert(python_source_dir(ws, &link.producer_path));
+            notes.insert(format!(
+                "{}: imports the local {} for this run, through PYTHONPATH",
+                link.consumer, link.producer
+            ));
         } else {
             notes.insert(format!(
                 "{}: cannot be linked to the local {} ({}); its tests run against the {} it declares",
@@ -116,7 +130,12 @@ pub fn test(ws: &Workspace, seeds: &[String], dry_run: bool, force: bool) -> Res
                 "{repo}: no test command found; set `test` for it in monolit.toml"
             ));
         }
-        let fingerprint = fingerprint(ws, repo, command.as_deref(), linked, &edges, &mut states)?;
+        let python_path: Vec<String> = python_paths
+            .remove(repo.as_str())
+            .map(|paths| paths.into_iter().collect())
+            .unwrap_or_default();
+        let linkage = format!("{linked} {python_path:?}");
+        let fingerprint = fingerprint(ws, repo, command.as_deref(), &linkage, &edges, &mut states)?;
         let passed_before = !force && command.is_some() && passed.get(repo) == Some(&fingerprint);
         steps.push(Step {
             repo,
@@ -124,6 +143,7 @@ pub fn test(ws: &Workspace, seeds: &[String], dry_run: bool, force: bool) -> Res
             command,
             fingerprint,
             passed_before,
+            python_path,
         });
     }
     let rows: Vec<[String; 3]> = steps
@@ -264,13 +284,13 @@ fn write_passed(ws: &Workspace, passed: &BTreeMap<String, String>) -> Result<()>
 
 /// A digest of everything a repo's test result depends on: its test command,
 /// its own content, the content of every repo it depends on (however
-/// indirectly), and whether consumers are linked to their local producers.
+/// indirectly), and how it is linked to its local producers.
 /// Equal fingerprints mean the tests would be given the same inputs again.
 fn fingerprint<'a>(
     ws: &Workspace,
     repo: &'a str,
     command: Option<&str>,
-    linked: bool,
+    linkage: &str,
     edges: &BTreeSet<(&'a str, &'a str)>,
     states: &mut BTreeMap<&'a str, String>,
 ) -> Result<String> {
@@ -278,7 +298,7 @@ fn fingerprint<'a>(
         .iter()
         .map(|&(producer, consumer)| (consumer, producer))
         .collect();
-    let mut inputs = format!("command={command:?}\nlinked={linked}\n");
+    let mut inputs = format!("command={command:?}\nlinked={linkage}\n");
     for input in downstream([repo].into_iter(), &upward) {
         if !states.contains_key(input) {
             states.insert(input, state(&ws.root.join(input))?);
@@ -344,6 +364,25 @@ fn digest(dir: &Path, text: &str) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
+/// Where a Python package's importable code starts: `src/` if it has one, else
+/// the package directory itself. Relative to the workspace root.
+fn python_source_dir(ws: &Workspace, package_dir: &str) -> String {
+    let src = format!("{package_dir}/src");
+    if ws.root.join(&src).is_dir() {
+        src
+    } else {
+        package_dir.to_string()
+    }
+}
+
+/// The local producers' directories, ahead of whatever `PYTHONPATH` already holds.
+fn python_path_value(ws: &Workspace, dirs: &[String]) -> Result<std::ffi::OsString> {
+    let local = dirs.iter().map(|dir| ws.root.join(dir));
+    let existing = std::env::var_os("PYTHONPATH").unwrap_or_default();
+    std::env::join_paths(local.chain(std::env::split_paths(&existing)))
+        .context("a path on PYTHONPATH contains a `:`")
+}
+
 /// Run each step's command in its repo. One failing does not stop the rest.
 fn run(ws: &Workspace, steps: &[Step]) -> Result<Vec<[String; 2]>> {
     let mut results = Vec::new();
@@ -354,9 +393,12 @@ fn run(ws: &Workspace, steps: &[Step]) -> Result<Vec<[String; 2]>> {
             Some(_) if step.passed_before => "passed already in this state".to_string(),
             Some(command) => {
                 println!("\n== {repo}: {command} ==");
-                let status = Command::new("sh")
-                    .args(["-c", command])
-                    .current_dir(ws.root.join(repo))
+                let mut shell = Command::new("sh");
+                shell.args(["-c", command]).current_dir(ws.root.join(repo));
+                if !step.python_path.is_empty() {
+                    shell.env("PYTHONPATH", python_path_value(ws, &step.python_path)?);
+                }
+                let status = shell
                     .status()
                     .with_context(|| format!("cannot run {command:?} in {repo}"))?;
                 match status.code() {

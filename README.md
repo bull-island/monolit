@@ -198,11 +198,20 @@ test = "uv run pytest --testmon"
 ```
 
 A consumer's tests only see a local change in its producer when the two are
-linked. Rust consumers are linked for the run and unlinked afterwards, unless
-linking was already on. Consumers that cannot be linked yet (npm, Python) are
-listed, as are artifact copies that may need `monolit artifact update`. After
-a linked run Cargo may leave a consumer's `Cargo.lock` modified, which makes
-that repo count as changed next time; `git checkout Cargo.lock` clears it.
+linked, so `monolit test` links them for the run:
+
+- **Rust** consumers are linked as `monolit link` does, and unlinked afterwards
+  unless linking was already on. Cargo may leave a consumer's `Cargo.lock`
+  modified, which makes that repo count as changed next time;
+  `git checkout Cargo.lock` clears it.
+- **Python** consumers run with the changed producers' source directories
+  (`src/` if the package has one, else its root) at the front of `PYTHONPATH`,
+  which Python searches before installed packages. Nothing is installed and no
+  virtualenv is touched. This covers pure-Python code only: a producer's
+  compiled extensions, entry points, or newly added dependencies still come
+  from whatever version the consumer has installed.
+- **npm** consumers cannot be linked yet and are listed, as are artifact copies
+  that may need `monolit artifact update`.
 
 ### Generated files copied between repos
 
@@ -300,9 +309,8 @@ you already know.
 
 Next:
 
-1. **Local linking beyond Rust**: Python, JavaScript and C++. Until then
-   `monolit test` can only warn that such a consumer is not testing the local
-   change, and a selective runner like testmon cannot see across repos.
+1. **Local linking for JavaScript and C++**, and a lasting `monolit link` for
+   Python. Today Python consumers are linked only while `monolit test` runs.
 
 Later:
 

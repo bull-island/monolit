@@ -1348,6 +1348,54 @@ backend     passed already in this state
 }
 
 #[test]
+fn test_lets_a_python_consumer_import_its_local_producer() {
+    let fixture = Fixture::synced();
+    // Give py-client a Python consumer: frontend grows a package that requires it.
+    fixture.push_upstream(
+        "frontend",
+        "pyproject.toml",
+        "[project]\nname = \"frontend-tools\"\nversion = \"0.1.0\"\ndependencies = [\"py-client>=0.1\"]\n",
+    );
+    monolit(&fixture.ws, &["sync"]);
+    set_test_commands(
+        &fixture,
+        &[
+            ("py-client", "true"),
+            (
+                "frontend",
+                "python3 -c 'import py_client; print(py_client.LOCAL)'",
+            ),
+        ],
+    );
+    append(
+        &fixture
+            .clone_dir("py-client")
+            .join("src/py_client/__init__.py"),
+        "LOCAL = 'from the sibling clone'\n",
+    );
+
+    let output = monolit(&fixture.ws, &["test"]);
+    assert!(
+        row(&output, "frontend").contains("depends on py-client"),
+        "{output}"
+    );
+    assert!(
+        output.contains("frontend: imports the local py-client for this run, through PYTHONPATH\n"),
+        "{output}"
+    );
+    assert!(output.contains("\nfrom the sibling clone\n"), "{output}");
+    assert!(
+        output.ends_with("repo       result\npy-client  passed\nfrontend   passed\n"),
+        "{output}"
+    );
+    assert_eq!(
+        git(&fixture.clone_dir("frontend"), &["status", "--porcelain"]),
+        "",
+        "nothing is installed or written in the consumer"
+    );
+}
+
+#[test]
 fn test_leaves_out_repos_the_change_cannot_reach() {
     let fixture = Fixture::synced();
     fixture.declare_artifact("command = \"cat README.md\"");
