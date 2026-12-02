@@ -558,6 +558,9 @@ fn write_index(root: &Path, rows: &[String], connections: &[String], layout: boo
          prints the file, line and signature of every match across all repos.\n\
          - To see which packages a repo takes from which other repo, with version requirements \
          and git pins, run `monolit deps` rather than reading build files.\n\
+         - After changing code, run `monolit test`: it runs the tests of the repos you changed \
+         and of every repo that depends on them, and skips any that already passed in their \
+         current state. `monolit test --dry-run` shows the plan.\n\
          - `monolit status` shows each repo's branch and distance from upstream; `monolit sync` \
          updates every repo and this map.\n\
          - A change that spans repos is a feature: the same branch name in each repo it touches, \

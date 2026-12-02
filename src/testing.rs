@@ -5,7 +5,10 @@
 //! narrow it further.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::process::Command;
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 
@@ -15,9 +18,24 @@ use crate::links::{self, Ecosystem};
 use crate::manifest::Workspace;
 use crate::sync::print_table;
 
+/// Each repo's fingerprint at its last passing run, relative to the workspace root.
+const PASSED: &str = ".monolit/tested.json";
+
+struct Step<'a> {
+    repo: &'a str,
+    why: String,
+    command: Option<String>,
+    /// Identifies everything the result depends on; see `fingerprint`.
+    fingerprint: String,
+    /// The tests already passed with this fingerprint, so they need not run.
+    passed_before: bool,
+}
+
 /// Test the repos with local changes, or `seeds` when given, and every repo
-/// downstream of them, producers first. Returns whether every test command passed.
-pub fn test(ws: &Workspace, seeds: &[String], dry_run: bool) -> Result<bool> {
+/// downstream of them, producers first. A repo whose tests already passed in
+/// its current state is skipped unless `force`. Returns whether every test
+/// command passed.
+pub fn test(ws: &Workspace, seeds: &[String], dry_run: bool, force: bool) -> Result<bool> {
     let changed = if seeds.is_empty() {
         local_changes(ws)?
     } else {
@@ -43,30 +61,6 @@ pub fn test(ws: &Workspace, seeds: &[String], dry_run: bool) -> Result<bool> {
     let unordered: Vec<&str> = selected.iter().copied().collect();
     let order = links::merge_order(&unordered, &links, artifacts)
         .unwrap_or_else(|| unordered.iter().map(|repo| repo.to_string()).collect());
-
-    let mut steps = Vec::new();
-    for repo in &order {
-        let why = match changed.get(repo) {
-            Some(why) => why.clone(),
-            None => {
-                let producers: Vec<&str> = edges
-                    .iter()
-                    .filter(|(producer, consumer)| consumer == repo && selected.contains(producer))
-                    .map(|(producer, _)| *producer)
-                    .collect();
-                format!("depends on {}", producers.join(", "))
-            }
-        };
-        steps.push((repo.as_str(), why, test_command(ws, repo)?));
-    }
-    let rows: Vec<[String; 3]> = steps
-        .iter()
-        .map(|(repo, why, command)| {
-            let runs = command.clone().unwrap_or_else(|| "-".to_string());
-            [repo.to_string(), why.clone(), runs]
-        })
-        .collect();
-    print_table(["repo", "why", "runs"], &rows);
 
     // A consumer's tests only see a local change in its producer when the two are linked.
     let mut notes = BTreeSet::new();
@@ -99,17 +93,58 @@ pub fn test(ws: &Workspace, seeds: &[String], dry_run: bool) -> Result<bool> {
             }
         }
     }
-    for (repo, _, command) in &steps {
+
+    let linked = needs_link || links::is_linked(ws);
+    let mut passed = read_passed(ws);
+    let mut states = BTreeMap::new();
+    let mut steps = Vec::new();
+    for repo in &order {
+        let why = match changed.get(repo) {
+            Some(why) => why.clone(),
+            None => {
+                let producers: Vec<&str> = edges
+                    .iter()
+                    .filter(|(producer, consumer)| consumer == repo && selected.contains(producer))
+                    .map(|(producer, _)| *producer)
+                    .collect();
+                format!("depends on {}", producers.join(", "))
+            }
+        };
+        let command = test_command(ws, repo)?;
         if command.is_none() {
             notes.insert(format!(
                 "{repo}: no test command found; set `test` for it in monolit.toml"
             ));
         }
+        let fingerprint = fingerprint(ws, repo, command.as_deref(), linked, &edges, &mut states)?;
+        let passed_before = !force && command.is_some() && passed.get(repo) == Some(&fingerprint);
+        steps.push(Step {
+            repo,
+            why,
+            command,
+            fingerprint,
+            passed_before,
+        });
     }
+    let rows: Vec<[String; 3]> = steps
+        .iter()
+        .map(|step| {
+            let runs = match &step.command {
+                Some(_) if step.passed_before => "nothing: passed already in this state",
+                Some(command) => command,
+                None => "-",
+            };
+            [step.repo.to_string(), step.why.clone(), runs.to_string()]
+        })
+        .collect();
+    print_table(["repo", "why", "runs"], &rows);
     for note in &notes {
         println!("{note}");
     }
-    let link_for_run = needs_link && !links::is_linked(ws);
+    let anything_to_run = steps
+        .iter()
+        .any(|step| step.command.is_some() && !step.passed_before);
+    let link_for_run = needs_link && !links::is_linked(ws) && anything_to_run;
     if dry_run {
         if link_for_run {
             println!("local linking would be turned on for the run");
@@ -126,6 +161,14 @@ pub fn test(ws: &Workspace, seeds: &[String], dry_run: bool) -> Result<bool> {
         links::unlink(ws)?;
     }
     let results = results?;
+    for (step, [_, result]) in steps.iter().zip(&results) {
+        if result == "passed" {
+            passed.insert(step.repo.to_string(), step.fingerprint.clone());
+        } else if result.starts_with("FAILED") {
+            passed.remove(step.repo);
+        }
+    }
+    write_passed(ws, &passed)?;
     println!();
     print_table(["repo", "result"], &results);
     Ok(results
@@ -204,12 +247,111 @@ fn test_command(ws: &Workspace, repo: &str) -> Result<Option<String>> {
     Ok(detect::detect(&mut tree, repo, spec).test)
 }
 
+fn read_passed(ws: &Workspace) -> BTreeMap<String, String> {
+    // A missing or damaged record only costs a rerun.
+    fs::read_to_string(ws.root.join(PASSED))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+fn write_passed(ws: &Workspace, passed: &BTreeMap<String, String>) -> Result<()> {
+    let path = ws.root.join(PASSED);
+    fs::create_dir_all(ws.root.join(".monolit"))?;
+    fs::write(&path, serde_json::to_string_pretty(passed)? + "\n")
+        .with_context(|| format!("cannot write {}", path.display()))
+}
+
+/// A digest of everything a repo's test result depends on: its test command,
+/// its own content, the content of every repo it depends on (however
+/// indirectly), and whether consumers are linked to their local producers.
+/// Equal fingerprints mean the tests would be given the same inputs again.
+fn fingerprint<'a>(
+    ws: &Workspace,
+    repo: &'a str,
+    command: Option<&str>,
+    linked: bool,
+    edges: &BTreeSet<(&'a str, &'a str)>,
+    states: &mut BTreeMap<&'a str, String>,
+) -> Result<String> {
+    let upward: BTreeSet<(&str, &str)> = edges
+        .iter()
+        .map(|&(producer, consumer)| (consumer, producer))
+        .collect();
+    let mut inputs = format!("command={command:?}\nlinked={linked}\n");
+    for input in downstream([repo].into_iter(), &upward) {
+        if !states.contains_key(input) {
+            states.insert(input, state(&ws.root.join(input))?);
+        }
+        inputs.push_str(&format!("[{input}]\n{}\n", states[input]));
+    }
+    digest(&ws.root, &inputs)
+}
+
+/// The content of a checkout: its commit, plus what differs from that commit
+/// in the working tree. Git-ignored files, such as build output, do not count.
+/// Nothing is written to the repo.
+fn state(dir: &Path) -> Result<String> {
+    if !git::is_repo(dir) {
+        return Ok("not cloned".to_string());
+    }
+    let head = git(dir, &["rev-parse", "HEAD"])?;
+    let status = git(
+        dir,
+        &[
+            "status",
+            "--porcelain",
+            "-z",
+            "--no-renames",
+            "--untracked-files=all",
+        ],
+    )?;
+    // Each entry is "XY <path>". Deleted files have no content to hash; the status line says enough.
+    let files: Vec<&str> = status
+        .split('\0')
+        .filter_map(|entry| entry.get(3..))
+        .filter(|path| dir.join(path).is_file())
+        .collect();
+    let contents = if files.is_empty() {
+        String::new()
+    } else {
+        let mut args = vec!["hash-object", "--"];
+        args.extend(&files);
+        git(dir, &args)?
+    };
+    Ok(format!("{head}\n{status}\n{contents}"))
+}
+
+/// Git's hash of `text`, so the digest is stable across versions of monolit.
+fn digest(dir: &Path, text: &str) -> Result<String> {
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["hash-object", "--stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("failed to run git hash-object")?;
+    child
+        .stdin
+        .take()
+        .context("git hash-object has no stdin")?
+        .write_all(text.as_bytes())?;
+    let output = child.wait_with_output()?;
+    if !output.status.success() {
+        bail!("git hash-object failed");
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
 /// Run each step's command in its repo. One failing does not stop the rest.
-fn run(ws: &Workspace, steps: &[(&str, String, Option<String>)]) -> Result<Vec<[String; 2]>> {
+fn run(ws: &Workspace, steps: &[Step]) -> Result<Vec<[String; 2]>> {
     let mut results = Vec::new();
-    for (repo, _, command) in steps {
-        let result = match command {
+    for step in steps {
+        let repo = step.repo;
+        let result = match &step.command {
             None => "skipped".to_string(),
+            Some(_) if step.passed_before => "passed already in this state".to_string(),
             Some(command) => {
                 println!("\n== {repo}: {command} ==");
                 let status = Command::new("sh")

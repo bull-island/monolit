@@ -102,6 +102,9 @@ enum Command {
         /// Show which repos would be tested, and why, without running anything
         #[arg(long)]
         dry_run: bool,
+        /// Run tests even where they already passed in the repo's current state
+        #[arg(long)]
+        force: bool,
         /// Treat these repos as changed instead of looking for local changes
         repos: Vec<String>,
     },
@@ -239,8 +242,12 @@ fn run(command: Command) -> Result<ExitCode> {
         Command::Deps => links::deps(&Workspace::discover()?)?,
         Command::Link => links::link(&Workspace::discover()?)?,
         Command::Unlink => links::unlink(&Workspace::discover()?)?,
-        Command::Test { dry_run, repos } => {
-            if !testing::test(&Workspace::discover()?, &repos, dry_run)? {
+        Command::Test {
+            dry_run,
+            force,
+            repos,
+        } => {
+            if !testing::test(&Workspace::discover()?, &repos, dry_run, force)? {
                 return Ok(ExitCode::FAILURE);
             }
         }

@@ -1282,6 +1282,72 @@ py-client   passed
 }
 
 #[test]
+fn test_skips_a_repo_that_already_passed_in_its_current_state() {
+    let fixture = Fixture::synced();
+    set_test_commands(
+        &fixture,
+        &[
+            ("shared-lib", "echo lib-ok"),
+            ("backend", "echo backend-ok"),
+        ],
+    );
+    commit(&fixture.clone_dir("shared-lib"), "NOTES.md", "a change\n");
+    let both_passed = "repo        result\nshared-lib  passed\nbackend     passed\n";
+    let output = monolit(&fixture.ws, &["test"]);
+    assert!(output.ends_with(both_passed), "{output}");
+
+    // Nothing changed since: nothing runs, and nothing is linked.
+    let output = monolit(&fixture.ws, &["test"]);
+    assert_eq!(
+        output,
+        "\
+repo        why                    runs
+shared-lib  1 local commit(s)      nothing: passed already in this state
+backend     depends on shared-lib  nothing: passed already in this state
+
+repo        result
+shared-lib  passed already in this state
+backend     passed already in this state
+"
+    );
+
+    // An edit to the consumer reruns it alone; its producer's result still stands.
+    fs::write(fixture.clone_dir("backend").join("new.rs"), "// new\n").unwrap();
+    let output = monolit(&fixture.ws, &["test"]);
+    assert!(!output.contains("== shared-lib"), "{output}");
+    assert!(
+        output.contains("== backend: echo backend-ok =="),
+        "{output}"
+    );
+
+    // An edit to the producer reruns everything downstream of it too.
+    fs::write(fixture.clone_dir("shared-lib").join("NOTES.md"), "more\n").unwrap();
+    let plan = monolit(&fixture.ws, &["test", "--dry-run"]);
+    assert!(row(&plan, "shared-lib").ends_with("echo lib-ok"), "{plan}");
+    assert!(row(&plan, "backend").ends_with("echo backend-ok"), "{plan}");
+    let output = monolit(&fixture.ws, &["test"]);
+    assert!(output.ends_with(both_passed), "{output}");
+
+    // A failure is not remembered, a changed command is a changed input, and --force reruns.
+    let manifest = fixture.read("monolit.toml");
+    fs::write(
+        fixture.ws.join("monolit.toml"),
+        manifest.replace("echo backend-ok", "exit 1"),
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let output = monolit_output(&fixture.ws, &["test"]);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(!output.status.success(), "{stdout}");
+        assert!(stdout.contains("== backend: exit 1 =="), "{stdout}");
+        assert!(!stdout.contains("== shared-lib"), "{stdout}");
+    }
+    let output = monolit_output(&fixture.ws, &["test", "--force"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("== shared-lib: echo lib-ok =="), "{stdout}");
+}
+
+#[test]
 fn test_leaves_out_repos_the_change_cannot_reach() {
     let fixture = Fixture::synced();
     fixture.declare_artifact("command = \"cat README.md\"");

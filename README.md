@@ -54,7 +54,7 @@ monolit sync                      # clone, record commits in monolit.lock, gener
 | `monolit feature status [name]` | Commits, push state, and each pull request's stage, checks and review. |
 | `monolit feature finish <name>` | Delete the branch wherever its pull request has merged. |
 | `monolit deps` | Which repos depend on which, and how far each git pin has fallen behind. |
-| `monolit test [--dry-run] [repo...]` | Run the tests of the repos with local changes and of every repo that depends on them. |
+| `monolit test [--dry-run] [--force] [repo...]` | Run the tests of the repos with local changes and of every repo that depends on them, skipping any that already passed in their current state. |
 | `monolit link` / `monolit unlink` | Make Rust consumers build against the sibling clones, and undo it. |
 | `monolit artifact check` / `update` | Compare, or regenerate, copies of files one repo generates for others. |
 
@@ -170,12 +170,22 @@ JavaScript and C++ is not built yet.
 monolit test --dry-run     # which repos would be tested, and why
 monolit test               # run them, producers first
 monolit test backend       # as if backend had changed: it and everything downstream
+monolit test --force       # rerun even what already passed
 ```
 
 `monolit test` finds the repos with local commits or uncommitted edits, adds
 every repo that depends on them (through packages or artifact copies, however
 indirectly), and runs each one's test command, producers first. A failure does
 not stop the rest; the command exits non-zero if any failed.
+
+A repo whose tests already passed in its current state is not run again. The
+state is a fingerprint of the repo's test command, its content (the commit plus
+uncommitted and untracked files; git-ignored files do not count), and the
+content of every repo it depends on. Fingerprints of passing runs are kept in
+`.monolit/tested.json`. So running `monolit test` twice costs nothing the
+second time, and editing a consumer does not rerun its producers. The check
+knows nothing outside the repos: after changing a toolchain or a service the
+tests call, use `--force`.
 
 monolit decides which repos run. What runs inside a repo is its `test` command
 in `monolit.toml`, or the one its build files imply, so a selective runner
