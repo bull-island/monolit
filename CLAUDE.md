@@ -23,6 +23,7 @@ If `cargo` is not found, run `source "$HOME/.cargo/env"` first.
 - `src/schedule.rs` `schedule ...`: the launchd agent that runs `sync` on a timer
 - `src/hook.rs` `hook ...`: the Claude Code session-start hook that runs `sync` in the background
 - `src/symbols.rs`, `src/detect.rs`, `src/map.rs` the code map and `find`
+- `src/refs.rs` `refs`: uses of a name across repos, by `git grep`
 - `src/forge.rs`, `src/feature.rs` pull requests through `gh`, and `feature ...`
 - `src/testing.rs` `test`: which repos a local change reaches, and running their tests
 - `src/links.rs`, `src/artifact.rs` `deps`, `link`, `unlink`, `artifact ...`

@@ -52,6 +52,7 @@ existing top-level git repo is kept; otherwise one is created. Inside a clone,
 | `hook install [--test]` / `remove` | Sync when a Claude Code session starts; with `--test`, test after every turn. |
 | `map` | Regenerate the code map from the lock. |
 | `find <name>` | File, line and signature of matching definitions, across all repos. |
+| `refs <name>` | Every use of a name across all repos, counted per repo. Whole-word text search of the working trees. |
 | `deps` | Which repos depend on which, and how far each git pin is behind. |
 | `test [--dry-run] [--force] [--quiet] [repo...]` | Test the repos a local change can reach, skipping what already passed. |
 | `link` / `unlink` | Make Rust consumers build against the sibling clones, and undo it. |

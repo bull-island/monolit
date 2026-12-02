@@ -556,6 +556,8 @@ fn write_index(root: &Path, rows: &[String], connections: &[String], layout: boo
          you have not opened yet.\n\
          - To locate a definition, run `monolit find <name>` rather than searching the source: it \
          prints the file, line and signature of every match across all repos.\n\
+         - Before changing or removing a definition, run `monolit refs <name>`: it lists every \
+         use of the name in every repo, counted per repo, so you see which repos a change reaches.\n\
          - To see which packages a repo takes from which other repo, with version requirements \
          and git pins, run `monolit deps` rather than reading build files.\n\
          - After changing code, run `monolit test`: it runs the tests of the repos you changed \

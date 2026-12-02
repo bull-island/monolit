@@ -2044,3 +2044,42 @@ fn the_after_turn_hook_blocks_once_for_each_new_failure() {
     monolit(&fixture.ws, &["hook", "remove"]);
     assert_eq!(hook_settings(&fixture), json!({}));
 }
+
+// ---- refs ----
+
+#[test]
+fn refs_lists_every_use_of_a_name_across_repos_including_new_files() {
+    let fixture = Fixture::synced();
+    fs::write(
+        fixture.clone_dir("frontend").join("new.ts"),
+        "// mirrors validate_name on the server\n",
+    )
+    .unwrap();
+
+    let output = monolit(&fixture.ws, &["refs", "validate_name"]);
+    assert_eq!(
+        output,
+        "\
+repo        uses
+backend     2 line(s) in 1 file(s)
+frontend    1 line(s) in 1 file(s)
+shared-lib  4 line(s) in 2 file(s)
+
+backend/src/routes.rs:1: use shared_lib::{validate_name, Item};
+backend/src/routes.rs:36: .filter(|item| validate_name(&item.name).is_ok())
+
+frontend/new.ts:1: // mirrors validate_name on the server
+
+shared-lib/src/lib.rs:7: pub use validate::{validate_name, ValidationError};
+shared-lib/src/validate.rs:20: pub fn validate_name(name: &str) -> Result<(), ValidationError> {
+shared-lib/src/validate.rs:41: assert_eq!(validate_name(\"  \"), Err(ValidationError::Empty));
+shared-lib/src/validate.rs:46: assert_eq!(validate_name(\"widget\"), Ok(()));
+"
+    );
+
+    // Whole words only.
+    assert_eq!(
+        monolit(&fixture.ws, &["refs", "validate_nam"]),
+        "no use of \"validate_nam\" in any repo\n"
+    );
+}

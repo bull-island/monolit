@@ -13,6 +13,7 @@ mod hook;
 mod links;
 mod manifest;
 mod map;
+mod refs;
 mod schedule;
 mod symbols;
 mod sync;
@@ -85,6 +86,11 @@ enum Command {
     Find {
         /// Case-insensitive substring of the definition's name
         query: String,
+    },
+    /// Find every use of a name across every repo, including uncommitted work
+    Refs {
+        /// The name, matched as a whole word and case-sensitively
+        name: String,
     },
     /// Work on one change across several repos, as a branch of the same name in each
     Feature {
@@ -249,6 +255,7 @@ fn run(command: Command) -> Result<ExitCode> {
         Command::Status => sync::status(&Workspace::discover()?)?,
         Command::Map { no_layout } => map::map(&Workspace::discover()?, !no_layout)?,
         Command::Find { query } => map::find(&Workspace::discover()?, &query)?,
+        Command::Refs { name } => refs::refs(&Workspace::discover()?, &name)?,
         Command::Feature { command } => run_feature(&Workspace::discover()?, command)?,
         Command::Deps => links::deps(&Workspace::discover()?)?,
         Command::Link => links::link(&Workspace::discover()?)?,
