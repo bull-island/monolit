@@ -42,7 +42,7 @@ struct Cli {
 enum Command {
     /// Turn the current directory into a workspace, adopting any clones already in it
     Init,
-    /// Register a repository; `monolit sync` clones it
+    /// Register a repository; `monolit sync <name>` clones it
     Add {
         /// Git URL of the repository
         url: String,
@@ -53,8 +53,11 @@ enum Command {
         #[arg(long)]
         branch: Option<String>,
     },
-    /// Fetch every repo, fast-forward what is safe, record the commits and refresh the map
+    /// Fetch every repo, or only those named, fast-forward what is safe, record the commits
+    /// and refresh the map
     Sync {
+        /// Sync only these repos; the others are not fetched and their checkouts do not move
+        repos: Vec<String>,
         /// Rebase checked-out branches that have fallen behind; conflicts are rolled back
         #[arg(long)]
         rebase: bool,
@@ -217,9 +220,10 @@ fn run(command: Command) -> Result<ExitCode> {
         }
         Command::Add { url, name, branch } => {
             let name = Workspace::discover()?.add(&url, name.as_deref(), branch.as_deref())?;
-            println!("added {name}; run `monolit sync` to clone it");
+            println!("added {name}; run `monolit sync {name}` to clone it");
         }
         Command::Sync {
+            repos,
             rebase,
             no_map,
             commit,
@@ -228,7 +232,7 @@ fn run(command: Command) -> Result<ExitCode> {
             if commit {
                 sync::require_repo(&ws)?;
             }
-            let code = run_sync(&ws, rebase, no_map)?;
+            let code = run_sync(&ws, rebase, no_map, &repos)?;
             if commit {
                 sync::commit_generated(&ws)?;
             }
@@ -250,7 +254,7 @@ fn run(command: Command) -> Result<ExitCode> {
                 ScheduleCommand::Status => schedule::status(&ws)?,
                 ScheduleCommand::Run => {
                     schedule::begin_run(&ws)?;
-                    return run_sync(&ws, false, false);
+                    return run_sync(&ws, false, false, &[]);
                 }
             }
         }
@@ -296,8 +300,8 @@ fn run(command: Command) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn run_sync(ws: &Workspace, rebase: bool, no_map: bool) -> Result<ExitCode> {
-    let all_synced = sync::sync(ws, rebase)?;
+fn run_sync(ws: &Workspace, rebase: bool, no_map: bool, only: &[String]) -> Result<ExitCode> {
+    let all_synced = sync::sync(ws, rebase, only)?;
     if !no_map {
         map::map(ws)?;
     }

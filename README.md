@@ -33,7 +33,9 @@ monolit deps      # which repo uses which package from which other repo
 ```
 
 Or from nothing: `monolit init`, then `monolit add <git-url>` per repo, then
-`monolit sync`.
+`monolit sync`. To bring one more repo into a workspace that is in use,
+`monolit add <git-url>` and then `monolit sync <name>`, which clones that repo
+and leaves every other clone exactly as it is.
 
 `init` and `sync` write only top-level files (`monolit.toml`, `monolit.lock`,
 `CLAUDE.md`, `.claude/rules/`, `.gitignore`, `.ignore`, `.monolit/`). An
@@ -46,7 +48,7 @@ existing top-level git repo is kept; otherwise one is created. Inside a clone,
 |---|---|
 | `init` | Create `monolit.toml` here, adopting clones already present. |
 | `add <url> [--name N] [--branch B]` | Register a repo. |
-| `sync [--rebase] [--no-map] [--commit]` | Clone or fetch every repo, fast-forward what is safe, write the lock, refresh the map. |
+| `sync [repo...] [--rebase] [--no-map] [--commit]` | Clone or fetch every repo, or only those named, fast-forward what is safe, write the lock, refresh the map. |
 | `status` | Each repo's branch, distance from upstream and uncommitted changes. No fetch. |
 | `schedule install [--every MIN]` / `status` / `remove` | Sync on a timer in the background (macOS). |
 | `hook install [--test]` / `remove` | Sync when a Claude Code session starts; with `--test`, test after every turn. |
@@ -68,6 +70,9 @@ existing top-level git repo is kept; otherwise one is created. Inside a clone,
   another branch is only reported as behind.
 - `--rebase` rebases a branch that is behind. Conflicts are rolled back, and a
   checkout with uncommitted changes is never rebased.
+- `monolit sync backend frontend` syncs only those repos. The others are not
+  fetched and their checkouts do not move; the lock and the map are still
+  rewritten for the whole workspace, from what each clone last fetched.
 - Up to eight repos are fetched at once.
 - One unreachable repo does not stop the others; the command exits non-zero.
 - Two syncs never overlap in a workspace: the second fails at once.

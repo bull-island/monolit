@@ -12,9 +12,19 @@ use crate::manifest::{self, LockEntry, RepoSpec, Workspace};
 /// How many repos are cloned or fetched at the same time.
 const MAX_PARALLEL_REPOS: usize = 8;
 
-/// Clone or fetch every repo and record the upstream commits in the lock.
-/// One repo failing does not stop the others; returns whether all succeeded.
-pub fn sync(ws: &Workspace, rebase: bool) -> Result<bool> {
+/// Clone or fetch every repo, or only those named in `only`, and record the
+/// upstream commits in the lock. One repo failing does not stop the others;
+/// returns whether all succeeded.
+pub fn sync(ws: &Workspace, rebase: bool, only: &[String]) -> Result<bool> {
+    for name in only {
+        if !ws.manifest.repos.contains_key(name) {
+            let known: Vec<&str> = ws.manifest.repos.keys().map(String::as_str).collect();
+            bail!(
+                "{name} is not a repo in this workspace; it has: {}",
+                known.join(", ")
+            );
+        }
+    }
     let _lock = lock_workspace(&ws.root)?;
     // Also repairs workspaces whose repos were added to the manifest by hand,
     // or by a version that left the clones invisible to search tools.
@@ -27,7 +37,11 @@ pub fn sync(ws: &Workspace, rebase: bool) -> Result<bool> {
 
     // Repos do not affect one another, and the time goes on the network, so
     // several are synced at once.
-    let repos: Vec<(&String, &RepoSpec)> = ws.manifest.repos.iter().collect();
+    let (repos, others): (Vec<_>, Vec<_>) = ws
+        .manifest
+        .repos
+        .iter()
+        .partition(|(name, _)| only.is_empty() || only.contains(name));
     let mut outcomes = Vec::new();
     for batch in repos.chunks(MAX_PARALLEL_REPOS) {
         outcomes.extend(std::thread::scope(|scope| {
@@ -56,9 +70,48 @@ pub fn sync(ws: &Workspace, rebase: bool) -> Result<bool> {
             }
         }
     }
+    // The repos that were not asked for are locked at what their clones
+    // already know of upstream: nothing is fetched and no checkout moves.
+    for (name, spec) in others {
+        let known = lock.repos.get(name).map(|entry| entry.branch.clone());
+        if let Some(entry) = known_upstream(&ws.root.join(name), spec, known) {
+            lock.repos.insert(name.clone(), entry);
+        }
+    }
     ws.write_lock(&lock)?;
     print_table(["repo", "upstream", "result"], &rows);
     Ok(all_ok)
+}
+
+/// The upstream commit a clone last fetched, without touching the network.
+fn known_upstream(dir: &Path, spec: &RepoSpec, locked: Option<String>) -> Option<LockEntry> {
+    if !git::is_repo(dir) {
+        return None;
+    }
+    let branch = spec.branch.clone().or(locked).or_else(|| {
+        let head = git(
+            dir,
+            &[
+                "symbolic-ref",
+                "--quiet",
+                "--short",
+                "refs/remotes/origin/HEAD",
+            ],
+        )
+        .ok()?;
+        Some(head.strip_prefix("origin/").unwrap_or(&head).to_string())
+    })?;
+    let commit = git(
+        dir,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("origin/{branch}^{{commit}}"),
+        ],
+    )
+    .ok()?;
+    Some(LockEntry { branch, commit })
 }
 
 /// What a sync generates in the top-level repo: the lock, the map (the index in

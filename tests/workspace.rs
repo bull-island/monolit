@@ -315,6 +315,66 @@ fn sync_clones_every_repo_and_locks_its_upstream_commit() {
 }
 
 #[test]
+fn sync_of_named_repos_leaves_the_others_untouched() {
+    let fixture = Fixture::new();
+    monolit(&fixture.ws, &["init"]);
+    for repo in ["shared-lib", "backend"] {
+        monolit(&fixture.ws, &["add", &fixture.url(repo)]);
+    }
+    monolit(&fixture.ws, &["sync"]);
+    let library = fixture.clone_dir("shared-lib");
+    let before = git(&library, &["rev-parse", "HEAD"]);
+    fixture.push_upstream("shared-lib", "README.md", "# shared-lib\n\nMoved on.\n");
+
+    assert_eq!(
+        monolit(&fixture.ws, &["add", &fixture.url("frontend")]),
+        "added frontend; run `monolit sync frontend` to clone it\n"
+    );
+    let output = monolit(&fixture.ws, &["sync", "frontend"]);
+    let frontend = git(
+        &fixture.clone_dir("frontend"),
+        &["rev-parse", "--short=7", "HEAD"],
+    );
+    assert_eq!(
+        output,
+        format!(
+            "repo      upstream  result\nfrontend  {frontend}   cloned\nmap: 3 repos, 4 files parsed, 9 unchanged\n"
+        )
+    );
+    // The clean sibling that is behind was neither fetched nor moved.
+    assert_eq!(git(&library, &["rev-parse", "HEAD"]), before);
+    assert_eq!(git(&library, &["rev-parse", "origin/main"]), before);
+    let lock = fixture.read("monolit.lock");
+    assert!(
+        lock.contains(&format!(
+            "[repos.shared-lib]\nbranch = \"main\"\ncommit = \"{before}\""
+        )),
+        "{lock}"
+    );
+    // The map covers the whole workspace all the same.
+    let index = fixture.read("CLAUDE.md");
+    for repo in ["backend", "frontend", "shared-lib"] {
+        assert!(index.contains(&format!("| `{repo}/` |")), "{index}");
+    }
+
+    // Naming a repo that is already cloned fetches and fast-forwards just that one.
+    let output = monolit(&fixture.ws, &["sync", "shared-lib"]);
+    assert!(
+        row(&output, "shared-lib").ends_with("fast-forwarded 1 commit(s)"),
+        "{output}"
+    );
+    assert!(!output.contains("backend"), "{output}");
+
+    let unknown = monolit_output(&fixture.ws, &["sync", "frontend", "nowhere"]);
+    assert!(!unknown.status.success());
+    assert_eq!(
+        stderr_of(&unknown),
+        "error: nowhere is not a repo in this workspace; it has: backend, frontend, shared-lib\n"
+    );
+    assert!(unknown.stdout.is_empty(), "nothing is synced: {unknown:?}");
+}
+
+#[test]
 fn sync_fast_forwards_a_clean_checkout() {
     let fixture = Fixture::synced();
     let head = fixture.push_upstream("shared-lib", "README.md", "# shared-lib\n\nUpdated.\n");
