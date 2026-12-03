@@ -2289,6 +2289,151 @@ fn the_after_turn_hook_blocks_once_for_each_new_failure() {
     assert_eq!(hook_settings(&fixture), json!({}));
 }
 
+// ---- guard ----
+
+#[test]
+fn guard_reports_guarded_words_only_in_lines_a_repo_would_gain() {
+    let fixture = Fixture::synced();
+    // The word is already upstream in shared-lib: not this checkout's doing.
+    fixture.push_upstream("shared-lib", "NOTES.md", "one\nsynced by monolit\nthree\n");
+    monolit(&fixture.ws, &["sync"]);
+    assert_eq!(
+        monolit(&fixture.ws, &["guard"]),
+        "no guarded word in the lines any repo would gain\n"
+    );
+
+    // An edit next to the upstream line, an uncommitted edit, a local commit and a new file.
+    let library = fixture.clone_dir("shared-lib");
+    fs::write(
+        library.join("NOTES.md"),
+        "one\nsynced by monolit\nthree\nfour\n",
+    )
+    .unwrap();
+    append(
+        &fixture.clone_dir("backend").join("README.md"),
+        "\nRun `Monolit artifact update` after changing the spec.\n",
+    );
+    let readme_lines = fixture.read("backend/README.md").lines().count();
+    commit(
+        &fixture.clone_dir("py-client"),
+        "src/py_client/models.py",
+        "# regenerate with monolit\n",
+    );
+    fs::write(
+        fixture.clone_dir("frontend").join("notes.txt"),
+        "first\nsee the MONOLIT docs\n",
+    )
+    .unwrap();
+
+    let output = monolit_output(&fixture.ws, &["guard"]);
+    assert!(!output.status.success(), "a hit fails the command");
+    let table = format!(
+        "\
+repo       file:line                  word
+backend    README.md:{readme_lines:<16} monolit
+frontend   notes.txt:2                monolit
+py-client  src/py_client/models.py:1  monolit
+"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!(
+            "{table}3 guarded words in lines these repos would gain; take them out before anything is committed\n"
+        )
+    );
+
+    let status = monolit(&fixture.ws, &["status"]);
+    assert!(
+        row(&status, "backend").ends_with("uncommitted changes, 1 guarded word in the diff"),
+        "{status}"
+    );
+    assert!(
+        row(&status, "frontend").ends_with("  1 guarded word in the diff"),
+        "{status}"
+    );
+    assert!(
+        row(&status, "shared-lib").ends_with("  uncommitted changes"),
+        "{status}"
+    );
+    assert!(
+        status.ends_with("`monolit guard` lists the guarded words, by file and line\n"),
+        "{status}"
+    );
+
+    // The owner chooses the words; an empty list turns the guard off.
+    append(
+        &fixture.ws.join("monolit.toml"),
+        "\n[guard]\nwords = [\"Half-Finished\"]\n",
+    );
+    append(&library.join("NOTES.md"), "a half-finished thought\n");
+    let output = monolit_output(&fixture.ws, &["guard"]);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "\
+repo        file:line   word
+shared-lib  NOTES.md:5  half-finished
+1 guarded word in lines these repos would gain; take them out before anything is committed
+"
+    );
+    let manifest = fixture.read("monolit.toml");
+    fs::write(
+        fixture.ws.join("monolit.toml"),
+        manifest.replace("[\"Half-Finished\"]", "[]"),
+    )
+    .unwrap();
+    monolit(&fixture.ws, &["guard"]);
+}
+
+#[test]
+fn the_after_turn_guard_hands_each_new_word_back_once() {
+    let fixture = Fixture::synced();
+    monolit(&fixture.ws, &["hook", "install", "--guard", "--test"]);
+    let settings = hook_settings(&fixture);
+    let stop = settings["hooks"]["Stop"].as_array().unwrap();
+    assert_eq!(stop.len(), 2, "{settings}");
+    let command = stop[0]["hooks"][0]["command"].as_str().unwrap();
+    assert!(command.ends_with(" hook guard 1>&2"), "{command}");
+    assert!(
+        stop[1]["hooks"][0]["command"]
+            .as_str()
+            .unwrap()
+            .ends_with(" hook check 1>&2")
+    );
+    let guard = || {
+        let elsewhere = tempfile::tempdir().unwrap();
+        run(Command::new("sh")
+            .args(["-c", command])
+            .current_dir(elsewhere.path()))
+    };
+    assert_eq!(guard().status.code(), Some(0));
+
+    let notes = fixture.clone_dir("backend").join("NOTES.md");
+    fs::write(&notes, "kept in step by monolit\n").unwrap();
+    let blocked = guard();
+    assert_eq!(blocked.status.code(), Some(2));
+    assert!(blocked.stdout.is_empty());
+    assert_eq!(
+        stderr_of(&blocked),
+        "\
+repo     file:line   word
+backend  NOTES.md:1  monolit
+
+These lines would put a guarded word into a repo that colleagues share, who do not use this workspace's tooling. Take the word out of each line, or tell the user why it should stay.
+"
+    );
+    // The same word again does not hold the turn; another one does, and so does one that returns.
+    assert_eq!(guard().status.code(), Some(0));
+    fs::write(&notes, "kept in step by monolit\nand again by monolit\n").unwrap();
+    assert_eq!(guard().status.code(), Some(2));
+    fs::write(&notes, "kept in step\n").unwrap();
+    assert_eq!(guard().status.code(), Some(0));
+    fs::write(&notes, "kept in step by monolit\n").unwrap();
+    assert_eq!(guard().status.code(), Some(2));
+
+    monolit(&fixture.ws, &["hook", "remove"]);
+    assert_eq!(hook_settings(&fixture), json!({}));
+}
+
 // ---- refs ----
 
 #[test]

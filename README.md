@@ -50,8 +50,9 @@ existing top-level git repo is kept; otherwise one is created. Inside a clone,
 | `add <url> [--name N] [--branch B]` | Register a repo. |
 | `sync [repo...] [--rebase] [--no-map] [--commit]` | Clone or fetch every repo, or only those named, fast-forward what is safe, write the lock, refresh the map. |
 | `status` | Each repo's branch, distance from upstream and uncommitted changes. No fetch. |
+| `guard` | The guarded words (by default `monolit`) in the lines a repo would gain. Fails if there are any. |
 | `schedule install [--every MIN]` / `status` / `remove` | Sync on a timer in the background (macOS). |
-| `hook install [--test]` / `remove` | Sync when a Claude Code session starts; with `--test`, test after every turn. |
+| `hook install [--test] [--guard]` / `remove` | Sync when a Claude Code session starts; with `--test`, test after every turn; with `--guard`, run `guard` after every turn. |
 | `map` | Regenerate the code map from the lock. |
 | `find <name>` | File, line and signature of matching definitions, across all repos, including local branches and uncommitted work. |
 | `refs <name>` | Every use of a name across all repos, counted per repo. Whole-word text search of the working trees. |
@@ -95,6 +96,34 @@ never held in a turn it cannot finish. Passing states are cached, so a turn
 that changed nothing costs no test time.
 
 All of these run the `monolit` binary that installed them; reinstall if it moves.
+
+## Keeping the workspace out of the repos
+
+Colleagues do not have monolit, so nothing in a repo should tell them to run
+it. `monolit guard` looks for the word `monolit` in what each repo is about to
+gain and fails if it finds it:
+
+```
+repo      file:line           word
+backend   src/openapi.rs:14   monolit
+```
+
+- **What is read.** Only added lines: what the working tree adds to the point
+  where the checkout left its upstream branch (committed or not), plus
+  untracked files that are not git-ignored. A word already upstream is not
+  reported. Matching ignores case. The text of a line is never printed.
+- **Which words.** `monolit` unless the manifest says otherwise; an empty list
+  turns the guard off:
+
+  ```toml
+  [guard]
+  words = ["monolit", "our-workspace-folder"]
+  ```
+
+- **In `status`.** A repo with hits shows `N guarded words in the diff`.
+- **After every Claude turn.** `monolit hook install --guard` adds a `Stop`
+  hook that runs the same scan. New hits keep the turn going and are handed to
+  Claude once; hits it has already been told about do not hold it again.
 
 ## How the repos connect
 

@@ -6,6 +6,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 
 use crate::git::{self, git, git_ok};
+use crate::guard;
 use crate::links;
 use crate::manifest::{self, LockEntry, RepoSpec, Workspace};
 
@@ -316,32 +317,44 @@ fn fast_forward_local_branch(dir: &Path, branch: &str, upstream: &str) {
 pub fn status(ws: &Workspace) -> Result<()> {
     let lock = ws.lock()?;
     let mut rows = Vec::new();
+    let mut guarded_anywhere = false;
     for name in ws.manifest.repos.keys() {
         let dir = ws.root.join(name);
         if !git::is_repo(&dir) {
             rows.push([
                 name.clone(),
                 "-".to_string(),
-                "not cloned; run `monolit sync`".to_string(),
+                format!("not cloned; run `monolit sync {name}`"),
             ]);
             continue;
         }
-        let tracked = ws.tracked_branch(&lock, name)?;
+        let upstream = format!("origin/{}", ws.tracked_branch(&lock, name)?);
         let branch = git::current_branch(&dir).unwrap_or_else(|| "detached HEAD".to_string());
-        rows.push([
-            name.clone(),
-            branch,
-            describe_state(&dir, &format!("origin/{tracked}"))?,
-        ]);
+        let mut state = describe_state(&dir, &upstream)?;
+        let guarded = guard::count(ws, name, &upstream)?;
+        if guarded > 0 {
+            guarded_anywhere = true;
+            state.push(format!("{} in the diff", guard::counted(guarded)));
+        }
+        let state = if state.is_empty() {
+            format!("clean, level with {upstream}")
+        } else {
+            state.join(", ")
+        };
+        rows.push([name.clone(), branch, state]);
     }
     print_table(["repo", "branch", "state (as of last sync)"], &rows);
     if links::is_linked(ws) {
         println!("local linking is on: Rust consumers build against the sibling clones");
     }
+    if guarded_anywhere {
+        println!("`monolit guard` lists the guarded words, by file and line");
+    }
     Ok(())
 }
 
-fn describe_state(dir: &Path, upstream: &str) -> Result<String> {
+/// What sets a checkout apart from its upstream; empty when nothing does.
+fn describe_state(dir: &Path, upstream: &str) -> Result<Vec<String>> {
     let (ahead, behind) = git::ahead_behind(dir, upstream)?;
     let mut parts = Vec::new();
     if ahead > 0 {
@@ -353,11 +366,7 @@ fn describe_state(dir: &Path, upstream: &str) -> Result<String> {
     if git::is_dirty(dir)? {
         parts.push("uncommitted changes".to_string());
     }
-    Ok(if parts.is_empty() {
-        format!("clean, level with {upstream}")
-    } else {
-        parts.join(", ")
-    })
+    Ok(parts)
 }
 
 /// Print rows under headers with aligned columns.

@@ -33,6 +33,30 @@ pub struct Manifest {
     pub artifacts: Vec<ArtifactSpec>,
     #[serde(default)]
     pub map: MapSpec,
+    #[serde(default)]
+    pub guard: GuardSpec,
+}
+
+/// Words that must not appear in what a managed repo is about to gain.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GuardSpec {
+    /// Matched anywhere in a line, whatever the case. An empty list turns the guard off.
+    #[serde(default = "default_guard_words")]
+    pub words: Vec<String>,
+}
+
+impl Default for GuardSpec {
+    fn default() -> Self {
+        Self {
+            words: default_guard_words(),
+        }
+    }
+}
+
+/// The tool's own name: colleagues who do not use it should never meet it in a repo.
+fn default_guard_words() -> Vec<String> {
+    vec!["monolit".to_string()]
 }
 
 /// Choices about the generated code map.

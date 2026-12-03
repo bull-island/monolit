@@ -9,6 +9,7 @@ mod detect;
 mod feature;
 mod forge;
 mod git;
+mod guard;
 mod hook;
 mod links;
 mod manifest;
@@ -70,6 +71,8 @@ enum Command {
     },
     /// Show each repo's branch and distance from upstream, without fetching
     Status,
+    /// List the guarded words (by default this tool's own name) in the lines a repo would gain
+    Guard,
     /// Run `sync` on a timer in the background, so clones do not go stale
     Schedule {
         #[command(subcommand)]
@@ -152,9 +155,15 @@ enum HookCommand {
         /// Also run `monolit test` whenever Claude finishes a turn, and hand failures back to it
         #[arg(long)]
         test: bool,
+        /// Also run `monolit guard` whenever Claude finishes a turn, and hand new hits back to it
+        #[arg(long)]
+        guard: bool,
     },
     /// Remove only the entries monolit added
     Remove,
+    /// What the after-turn guard runs: block the stop once for each new guarded word
+    #[command(hide = true)]
+    Guard,
     /// What the after-turn hook runs: test quietly, and block the stop on a new failure
     #[command(hide = true)]
     Check,
@@ -246,8 +255,11 @@ fn run(command: Command) -> Result<ExitCode> {
         Command::Hook { command } => {
             let ws = Workspace::discover()?;
             match command {
-                HookCommand::Install { test } => hook::install(&ws, test)?,
+                HookCommand::Install { test, guard } => {
+                    hook::install(&ws, &hook::Install { test, guard })?
+                }
                 HookCommand::Remove => hook::remove(&ws)?,
+                HookCommand::Guard => return guard::hook(&ws),
                 HookCommand::Check => return hook::check(&ws),
             }
         }
@@ -264,6 +276,10 @@ fn run(command: Command) -> Result<ExitCode> {
             }
         }
         Command::Status => sync::status(&Workspace::discover()?)?,
+        Command::Guard if !guard::guard(&Workspace::discover()?)? => {
+            return Ok(ExitCode::FAILURE);
+        }
+        Command::Guard => {}
         Command::Map => map::map(&Workspace::discover()?)?,
         Command::Find { query } => map::find(&Workspace::discover()?, &query)?,
         Command::Refs { name } => refs::refs(&Workspace::discover()?, &name)?,

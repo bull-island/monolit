@@ -23,6 +23,8 @@ const MATCHER: &str = "startup|resume";
 const MARKER: &str = "schedule run";
 /// The same, for the after-turn test hook.
 const CHECK_MARKER: &str = "hook check";
+/// The same, for the after-turn guard against words that must stay out of the repos.
+const GUARD_MARKER: &str = "hook guard";
 /// The events monolit writes hooks for.
 const EVENTS: [&str; 2] = ["SessionStart", "Stop"];
 
@@ -52,19 +54,29 @@ fn entry(command: &str) -> Value {
     })
 }
 
-/// Run the tests after a turn. Exit status 2 is what tells Claude Code to keep
-/// the turn going, and it hands stderr to the model as the reason.
-fn check_command(root: &Path, exe: &Path) -> String {
+/// Run one of monolit's after-turn checks, named by its marker. Exit status 2
+/// is what tells Claude Code to keep the turn going, and it hands stderr to
+/// the model as the reason.
+fn after_turn_command(root: &Path, exe: &Path, marker: &str) -> String {
     format!(
-        "cd {} && {} {CHECK_MARKER} 1>&2",
+        "cd {} && {} {marker} 1>&2",
         quote(&root.to_string_lossy()),
         quote(&exe.to_string_lossy())
     )
 }
 
+/// A `Stop` matcher group that runs one after-turn check.
+fn after_turn_entry(root: &Path, exe: &Path, marker: &str) -> Value {
+    json!({
+        "hooks": [{ "type": "command", "command": after_turn_command(root, exe, marker) }],
+    })
+}
+
 fn is_ours(handler: &Value) -> bool {
     handler["command"].as_str().is_some_and(|command| {
-        (command.contains(MARKER) && command.contains(LOG)) || command.contains(CHECK_MARKER)
+        (command.contains(MARKER) && command.contains(LOG))
+            || command.contains(CHECK_MARKER)
+            || command.contains(GUARD_MARKER)
     })
 }
 
@@ -142,9 +154,19 @@ fn remove_ours(groups: &mut Vec<Value>) -> bool {
     removed
 }
 
-/// Add the session-start sync, and with `test` the after-turn test run,
-/// replacing earlier copies of either.
-pub fn install(ws: &Workspace, test: bool) -> Result<()> {
+/// Which hooks to install besides the session-start sync.
+#[derive(Default)]
+pub struct Install {
+    /// Run the tests after every turn and hand new failures back.
+    pub test: bool,
+    /// Look for guarded words after every turn and hand new ones back.
+    pub guard: bool,
+}
+
+/// Add the session-start sync and whichever after-turn hooks were asked for,
+/// replacing earlier copies of all of them.
+pub fn install(ws: &Workspace, options: &Install) -> Result<()> {
+    let Install { test, guard } = *options;
     let exe = std::env::current_exe().context("cannot tell where monolit is installed")?;
     let path = ws.root.join(SETTINGS);
     let mut settings = read_settings(&path)?;
@@ -153,10 +175,11 @@ pub fn install(ws: &Workspace, test: bool) -> Result<()> {
         remove_ours(groups(&mut settings, event)?);
     }
     groups(&mut settings, "SessionStart")?.push(entry(&command(&ws.root, &exe)));
+    if guard {
+        groups(&mut settings, "Stop")?.push(after_turn_entry(&ws.root, &exe, GUARD_MARKER));
+    }
     if test {
-        groups(&mut settings, "Stop")?.push(json!({
-            "hooks": [{ "type": "command", "command": check_command(&ws.root, &exe) }],
-        }));
+        groups(&mut settings, "Stop")?.push(after_turn_entry(&ws.root, &exe, CHECK_MARKER));
     }
     tidy(&mut settings, &untouched);
     write_settings(&path, &settings)?;
@@ -166,6 +189,11 @@ pub fn install(ws: &Workspace, test: bool) -> Result<()> {
     if test {
         println!(
             "each time Claude finishes a turn, `monolit test` runs and failures go back to it"
+        );
+    }
+    if guard {
+        println!(
+            "each time Claude finishes a turn, `monolit guard` runs and new guarded words go back to it"
         );
     }
     println!("log: {}", ws.root.join(LOG).display());
