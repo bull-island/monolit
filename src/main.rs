@@ -21,6 +21,7 @@ mod suggest;
 mod symbols;
 mod sync;
 mod testing;
+mod unit;
 
 use std::collections::BTreeSet;
 use std::process::ExitCode;
@@ -79,6 +80,11 @@ enum Command {
     Snapshot {
         #[command(subcommand)]
         command: Option<SnapshotCommand>,
+    },
+    /// Record named pieces of work on uncommitted branches, and the files each one touched
+    Unit {
+        #[command(subcommand)]
+        command: UnitCommand,
     },
     /// Snapshot and `sync` on a timer in the background, so work is saved and clones do not go stale
     Schedule {
@@ -157,6 +163,21 @@ enum SnapshotCommand {
         /// The snapshot's timestamp, or `latest`
         snapshot: String,
     },
+}
+
+#[derive(Subcommand)]
+enum UnitCommand {
+    /// Open a unit: snapshot every repo as the unit's starting point
+    Start {
+        /// Name of the piece of work
+        name: String,
+    },
+    /// Close the open unit: record the files that changed since it opened, and a patch per repo
+    Done,
+    /// Show every unit with its files, marking the files more than one unit touched
+    List,
+    /// Print the units as a Markdown table, to paste into a progress log
+    Log,
 }
 
 #[derive(Subcommand)]
@@ -330,6 +351,15 @@ fn run(command: Command) -> Result<ExitCode> {
                 return Ok(ExitCode::FAILURE);
             }
         }
+        Command::Unit { command } => {
+            let ws = Workspace::discover()?;
+            match command {
+                UnitCommand::Start { name } => unit::start(&ws, &name)?,
+                UnitCommand::Done => unit::done(&ws)?,
+                UnitCommand::List => unit::list(&ws)?,
+                UnitCommand::Log => unit::log(&ws)?,
+            }
+        }
         Command::Status => sync::status(&Workspace::discover()?)?,
         Command::Guard if !guard::guard(&Workspace::discover()?)? => {
             return Ok(ExitCode::FAILURE);
@@ -376,9 +406,9 @@ fn run(command: Command) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Snapshots that must outlive the usual retention.
-fn kept_snapshots(_ws: &Workspace) -> BTreeSet<(String, String)> {
-    BTreeSet::new()
+/// Snapshots that must outlive the usual retention: those an open unit starts from.
+fn kept_snapshots(ws: &Workspace) -> BTreeSet<(String, String)> {
+    unit::kept_snapshots(ws)
 }
 
 fn run_sync(ws: &Workspace, rebase: bool, no_map: bool, only: &[String]) -> Result<ExitCode> {

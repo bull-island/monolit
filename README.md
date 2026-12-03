@@ -52,6 +52,8 @@ existing top-level git repo is kept; otherwise one is created. Inside a clone,
 | `status` | Each repo's branch, distance from upstream and uncommitted changes. No fetch. |
 | `snapshot` | Save every repo's uncommitted and untracked work under `.monolit/snapshots/`. |
 | `snapshot list [repo]` / `show <repo> <id>` / `restore <repo> <id>` | List snapshots, print one's patch, or put one back into a clean checkout. |
+| `unit start <name>` / `done` | Open and close a named piece of work; closing records the files it touched and a patch per repo. |
+| `unit list` / `log` | Every unit with its files, marking those more than one unit touched; `log` prints a Markdown table. |
 | `guard` | The guarded words (by default `monolit`) in the lines a repo would gain. Fails if there are any. |
 | `schedule install [--every MIN]` / `status` / `remove` | Snapshot and sync on a timer in the background (macOS). |
 | `hook install [--test] [--guard]` / `remove` | Snapshot and sync when a Claude Code session starts; with `--test`, test after every turn; with `--guard`, run `guard` after every turn. |
@@ -139,6 +141,33 @@ keep_all_hours = 24
 keep_days = 7
 max_file_mb = 20
 ```
+
+## Units: a log of work that is not committed yet
+
+When a large change is built across several repos before any of it is
+committed, the record of which piece touched which files is what later lets it
+be split into pull requests. A unit keeps that record.
+
+```sh
+monolit unit start api-fields    # snapshots every repo: the unit's "before"
+# ...work as usual, committing nothing...
+monolit unit done                # snapshots again and records what changed between
+monolit unit list
+monolit unit log >> progress.md  # a Markdown table, wherever you keep your log
+```
+
+- **One unit is open at a time.** Starting a second says which is open.
+- **What is recorded**, under `.monolit/units/<name>/`: the two snapshots of
+  each repo, the files that differ between them, and one patch per repo.
+- **The patch is the unit's own change.** It is the difference between the two
+  snapshots, not against `HEAD`, so a second unit over a file the first one
+  already edited records only what the second did.
+- **Shared files are marked.** `unit list` puts a `*` on every file more than
+  one unit touched and names the units; these are where a later split needs
+  thought.
+- **`status`** shows the open unit, or `no unit open` once any repo has changed
+  since the last unit closed.
+- The snapshots an open unit starts from are kept until it is closed.
 
 ## Keeping the workspace out of the repos
 

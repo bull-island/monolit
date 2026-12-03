@@ -2699,6 +2699,147 @@ fn snapshots_age_out_but_never_the_latest_and_never_reach_git() {
     assert!(!untracked.contains("snapshots"), "{untracked}");
 }
 
+// ---- units ----
+
+#[test]
+fn units_record_the_files_each_piece_of_work_touched() {
+    let fixture = Fixture::synced();
+    let (backend, frontend) = (fixture.clone_dir("backend"), fixture.clone_dir("frontend"));
+    let (start, minute) = (1_800_000_000, 60);
+    let at = |minutes: u64, args: &[&str]| monolit_at(&fixture.ws, start + minutes * minute, args);
+    let failing = |args: &[&str]| {
+        let output = run(Command::new(env!("CARGO_BIN_EXE_monolit"))
+            .current_dir(&fixture.ws)
+            .args(args)
+            .env("MONOLIT_NOW", (start + 5 * minute).to_string()));
+        assert!(!output.status.success());
+        stderr_of(&output)
+    };
+
+    assert_eq!(
+        failing(&["unit", "done"]),
+        "error: no unit is open; `monolit unit start <name>` opens one\n"
+    );
+    assert_eq!(
+        at(0, &["unit", "list"]),
+        "no units yet; `monolit unit start <name>` opens one\n"
+    );
+
+    // Work that was there before any unit belongs to none of them.
+    append(&backend.join("README.md"), "\nbefore any unit\n");
+    assert_eq!(
+        at(0, &["unit", "start", "api-fields"]),
+        "opened unit api-fields; work as usual, then `monolit unit done` records which files it touched\n"
+    );
+    append(&backend.join("src/routes.rs"), "// a new field\n");
+    fs::write(backend.join("notes.txt"), "untracked\n").unwrap();
+    append(&frontend.join("openapi.json"), "\n");
+    assert_eq!(
+        failing(&["unit", "start", "another"]),
+        "error: unit api-fields is open, started 5 minutes ago; `monolit unit done` closes it\n"
+    );
+    assert_eq!(
+        at(5, &["status"]).lines().last().unwrap(),
+        "unit api-fields is open, started 5 minutes ago; `monolit unit done` closes it"
+    );
+    assert_eq!(
+        at(10, &["unit", "done"]),
+        "\
+closed unit api-fields: 3 files in 2 repos
+repo      files  patch
+backend   2      .monolit/units/api-fields/backend.patch
+frontend  1      .monolit/units/api-fields/frontend.patch
+`monolit unit list` shows every unit and the files more than one touched; `monolit unit log` prints them as a Markdown table
+"
+    );
+    let patch = fixture.read(".monolit/units/api-fields/backend.patch");
+    assert!(
+        patch.contains("diff --git a/src/routes.rs b/src/routes.rs"),
+        "{patch}"
+    );
+    assert!(patch.contains("\n+// a new field\n"), "{patch}");
+    assert!(
+        patch.contains("diff --git a/notes.txt b/notes.txt"),
+        "{patch}"
+    );
+    assert!(
+        !patch.contains("before any unit"),
+        "the patch is the unit's own change, not everything uncommitted:\n{patch}"
+    );
+
+    // A second unit over a file the first one touched records only its own change to it.
+    at(20, &["unit", "start", "rename"]);
+    append(&backend.join("src/routes.rs"), "// renamed\n");
+    append(&backend.join("README.md"), "after the first unit\n");
+    at(30, &["unit", "done"]);
+    let patch = fixture.read(".monolit/units/rename/backend.patch");
+    assert!(patch.contains("\n+// renamed\n"), "{patch}");
+    assert!(patch.contains("\n+after the first unit\n"), "{patch}");
+    assert!(!patch.contains("+// a new field"), "{patch}");
+    assert!(!patch.contains("+before any unit"), "{patch}");
+    assert!(
+        !fixture
+            .ws
+            .join(".monolit/units/rename/frontend.patch")
+            .exists()
+    );
+
+    // A unit in which nothing changed is recorded as empty.
+    at(40, &["unit", "start", "nothing"]);
+    assert_eq!(
+        at(50, &["unit", "done"]),
+        "closed unit nothing: nothing changed in any repo\n"
+    );
+    assert_eq!(
+        failing(&["unit", "start", "rename"]),
+        "error: a unit named rename is already recorded; choose another name\n"
+    );
+
+    assert_eq!(
+        at(60, &["unit", "list"]),
+        "\
+api-fields  2 repos, 3 files
+  backend/notes.txt
+  backend/src/routes.rs  *
+  frontend/openapi.json
+rename  1 repo, 2 files
+  backend/README.md
+  backend/src/routes.rs  *
+nothing  nothing changed
+* backend/src/routes.rs was touched by api-fields, rename
+each unit's own change to a shared file is in .monolit/units/<unit>/<repo>.patch
+"
+    );
+    assert_eq!(
+        at(60, &["unit", "log"]),
+        "\
+| # | Unit | Closed (UTC) | Repo | Files | Also touched by |
+|---|---|---|---|---|---|
+| 1 | api-fields | 2027-01-15 08:10 | backend | `notes.txt`, `src/routes.rs` | `src/routes.rs`: rename |
+| 1 | api-fields | 2027-01-15 08:10 | frontend | `openapi.json` |  |
+| 2 | rename | 2027-01-15 08:30 | backend | `README.md`, `src/routes.rs` | `src/routes.rs`: api-fields |
+| 3 | nothing | 2027-01-15 08:50 | - | none | |
+"
+    );
+
+    // Status says nothing about units until work goes on outside one.
+    let status = at(60, &["status"]);
+    assert!(!status.contains("unit"), "{status}");
+    append(&frontend.join("README.md"), "stray edit\n");
+    assert_eq!(
+        at(60, &["status"]).lines().last().unwrap(),
+        "no unit open, and 1 repo has changed since nothing closed; `monolit unit start <name>` opens one"
+    );
+
+    // None of it is inside a repo, or visible to git at the top level.
+    assert_eq!(git(&backend, &["stash", "list"]), "");
+    let untracked = git(
+        &fixture.ws,
+        &["status", "--porcelain", "--untracked-files=all"],
+    );
+    assert!(!untracked.contains("unit"), "{untracked}");
+}
+
 // ---- refs ----
 
 #[test]

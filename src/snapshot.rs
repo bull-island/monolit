@@ -54,6 +54,9 @@ const DIFF_FLAGS: [&str; 11] = [
 /// What a snapshot run found in one repo.
 pub struct State {
     pub repo: String,
+    /// `HEAD` when the run looked.
+    pub commit: String,
+    pub branch: String,
     /// The snapshot that holds the repo's uncommitted work; `None` when it has none.
     pub snapshot: Option<String>,
     pub outcome: Outcome,
@@ -103,6 +106,11 @@ impl Snapshot {
         (of("M "), of("? "))
     }
 
+    /// Identifies the work the snapshot holds; see `digest`.
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
+
     fn size(&self) -> u64 {
         [BASE, PATCH, TAR, FILES, LEFT_OUT]
             .iter()
@@ -149,6 +157,19 @@ fn stamp(epoch: u64) -> String {
         rest / 3_600,
         rest % 3_600 / 60,
         rest % 60
+    )
+}
+
+/// `2026-12-03 20:15` for a moment in seconds since 1970, in UTC.
+pub fn readable(epoch: u64) -> String {
+    let id = stamp(epoch);
+    format!(
+        "{}-{}-{} {}:{}",
+        &id[0..4],
+        &id[4..6],
+        &id[6..8],
+        &id[9..11],
+        &id[11..13]
     )
 }
 
@@ -276,6 +297,8 @@ pub fn take(ws: &Workspace, keep: &BTreeSet<(String, String)>) -> Result<Vec<Sta
         }
         let state = take_one(ws, repo, &dir, now).unwrap_or_else(|error| State {
             repo: repo.clone(),
+            commit: String::new(),
+            branch: String::new(),
             snapshot: None,
             outcome: Outcome::Failed(format!("{error:#}")),
         });
@@ -285,15 +308,39 @@ pub fn take(ws: &Workspace, keep: &BTreeSet<(String, String)>) -> Result<Vec<Sta
     Ok(states)
 }
 
-fn take_one(ws: &Workspace, repo: &str, dir: &Path, now: u64) -> Result<State> {
+/// A repo's uncommitted work, as read from its working tree.
+struct Work {
+    commit: String,
+    branch: String,
+    patch: Vec<u8>,
+    /// Tracked paths that differ from `HEAD`.
+    changed: Vec<String>,
+    /// Untracked paths that would be archived, and those too large to be.
+    untracked: Vec<String>,
+    left_out: Vec<String>,
+}
+
+impl Work {
+    fn is_none(&self) -> bool {
+        self.patch.is_empty() && self.untracked.is_empty() && self.left_out.is_empty()
+    }
+
+    fn digest(&self, dir: &Path) -> Result<String> {
+        digest(
+            dir,
+            &self.commit,
+            &self.branch,
+            &self.patch,
+            &self.untracked,
+            &self.left_out,
+        )
+    }
+}
+
+/// Read a repo's uncommitted work. Nothing is written anywhere.
+fn gather(ws: &Workspace, dir: &Path) -> Result<Work> {
     let commit = git(dir, &["rev-parse", "HEAD"])?;
     let branch = git::current_branch(dir).unwrap_or_else(|| "(detached)".to_string());
-    let state = |snapshot, outcome| State {
-        repo: repo.to_string(),
-        snapshot,
-        outcome,
-    };
-
     let mut diff = DIFF_FLAGS.to_vec();
     diff.extend(["HEAD", "--"]);
     let patch = git_bytes(dir, &diff)?;
@@ -307,19 +354,58 @@ fn take_one(ws: &Workspace, repo: &str, dir: &Path, now: u64) -> Result<State> {
         &["ls-files", "--others", "--exclude-standard", "-z"],
     )?);
     untracked.retain(|path| !path.ends_with('/'));
-    if patch.is_empty() && untracked.is_empty() {
-        return Ok(state(None, Outcome::Clean));
-    }
-
     let limit = ws.manifest.snapshots.max_file_mb.saturating_mul(1 << 20);
-    let (kept, left_out): (Vec<String>, Vec<String>) = untracked.into_iter().partition(|path| {
+    let (untracked, left_out) = untracked.into_iter().partition(|path| {
         fs::symlink_metadata(dir.join(path))
             .is_ok_and(|meta| !meta.is_file() || meta.len() <= limit)
     });
-    let digest = digest(dir, &commit, &branch, &patch, &kept, &left_out)?;
+    Ok(Work {
+        commit,
+        branch,
+        patch,
+        changed,
+        untracked,
+        left_out,
+    })
+}
+
+/// A repo's `HEAD`, and the digest a snapshot of its uncommitted work would
+/// have now; `None` when it has none. Nothing is written to find out.
+pub fn current(ws: &Workspace, repo: &str) -> Result<(String, Option<String>)> {
+    let dir = ws.root.join(repo);
+    let work = gather(ws, &dir)?;
+    let digest = if work.is_none() {
+        None
+    } else {
+        Some(work.digest(&dir)?)
+    };
+    Ok((work.commit, digest))
+}
+
+fn take_one(ws: &Workspace, repo: &str, dir: &Path, now: u64) -> Result<State> {
+    let work = gather(ws, dir)?;
+    let state = |snapshot, outcome| State {
+        repo: repo.to_string(),
+        commit: work.commit.clone(),
+        branch: work.branch.clone(),
+        snapshot,
+        outcome,
+    };
+    if work.is_none() {
+        return Ok(state(None, Outcome::Clean));
+    }
+    let digest = work.digest(dir)?;
     if let Some(latest) = latest(ws, repo).filter(|latest| latest.digest == digest) {
         return Ok(state(Some(latest.id), Outcome::Unchanged));
     }
+    let Work {
+        commit,
+        branch,
+        patch,
+        changed,
+        untracked: kept,
+        left_out,
+    } = &work;
 
     // Written under another name and renamed, so a snapshot is whole or absent.
     let repo_dir = repo_dir(ws, repo);
@@ -336,7 +422,7 @@ fn take_one(ws: &Workspace, repo: &str, dir: &Path, now: u64) -> Result<State> {
         partial.join(BASE),
         format!("commit {commit}\nbranch {branch}\ndigest {digest}\n"),
     )?;
-    fs::write(partial.join(PATCH), &patch)?;
+    fs::write(partial.join(PATCH), patch)?;
     let listing: String = changed
         .iter()
         .map(|path| format!("M {path}\n"))
@@ -344,7 +430,7 @@ fn take_one(ws: &Workspace, repo: &str, dir: &Path, now: u64) -> Result<State> {
         .collect();
     fs::write(partial.join(FILES), listing)?;
     if !kept.is_empty() {
-        write_tar(dir, &kept, &partial.join(TAR))?;
+        write_tar(dir, kept, &partial.join(TAR))?;
     }
     if !left_out.is_empty() {
         fs::write(partial.join(LEFT_OUT), left_out.join("\n") + "\n")?;

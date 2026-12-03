@@ -9,6 +9,7 @@ use crate::git::{self, git, git_ok};
 use crate::guard;
 use crate::links;
 use crate::manifest::{self, LockEntry, RepoSpec, Workspace};
+use crate::unit;
 
 /// How many repos are cloned or fetched at the same time.
 const MAX_PARALLEL_REPOS: usize = 8;
@@ -344,6 +345,9 @@ pub fn status(ws: &Workspace) -> Result<()> {
         rows.push([name.clone(), branch, state]);
     }
     print_table(["repo", "branch", "state (as of last sync)"], &rows);
+    if let Some(line) = unit::status_line(ws)? {
+        println!("{line}");
+    }
     if links::is_linked(ws) {
         println!("local linking is on: Rust consumers build against the sibling clones");
     }
