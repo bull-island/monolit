@@ -58,6 +58,10 @@ pub struct ArtifactSpec {
     pub path: Option<String>,
     /// Where the copies live, as workspace-relative paths such as `frontend/openapi.json`.
     pub copies: Vec<String>,
+    /// A shell command per copy, run in the copy's repo after `artifact update`
+    /// rewrites it: a code generator that reads the copy, say.
+    #[serde(default)]
+    pub after: BTreeMap<String, String>,
 }
 
 impl ArtifactSpec {
@@ -102,6 +106,11 @@ impl ArtifactSpec {
                 bail!(
                     "artifact {name}: copy {copy:?} must be a path inside one of the repos, such as `frontend/openapi.json`"
                 );
+            }
+        }
+        for copy in self.after.keys() {
+            if !self.copies.contains(copy) {
+                bail!("artifact {name}: `after` names {copy:?}, which is not one of its copies");
             }
         }
         Ok(())

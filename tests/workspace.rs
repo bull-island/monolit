@@ -1839,6 +1839,91 @@ run `monolit artifact update` to regenerate the copies
 }
 
 #[test]
+fn an_after_command_runs_when_its_copy_is_rewritten_or_on_force() {
+    let fixture = Fixture::synced();
+    // A stand-in code generator: the consumer's "client" is its copy in capitals.
+    fixture.declare_artifact(
+        "path = \"README.md\"\nafter = { \"frontend/openapi.json\" = \"tr a-z A-Z < openapi.json > client.txt\" }",
+    );
+    let generated = fixture.ws.join("frontend/client.txt");
+    let spec = fixture.read("backend/README.md");
+
+    let output = monolit(&fixture.ws, &["artifact", "update"]);
+    assert_eq!(
+        output,
+        "\
+artifact  copy                    state
+openapi   frontend/openapi.json   updated; ran `tr a-z A-Z < openapi.json > client.txt`
+openapi   py-client/openapi.json  updated
+"
+    );
+    assert_eq!(fs::read_to_string(&generated).unwrap(), spec.to_uppercase());
+
+    // A copy that is in step is not regenerated from, unless asked.
+    fs::remove_file(&generated).unwrap();
+    let output = monolit(&fixture.ws, &["artifact", "update"]);
+    assert_eq!(output.matches("in step").count(), 3, "{output}");
+    assert!(!generated.exists());
+    assert_eq!(
+        monolit(&fixture.ws, &["artifact", "check"]),
+        "\
+artifact  copy                    state
+openapi   frontend/openapi.json   in step
+openapi   py-client/openapi.json  in step
+copies with an `after` command are in step; if generated code looks stale, run `monolit artifact update --force`
+"
+    );
+    assert!(!generated.exists(), "check never runs the command");
+    let output = monolit(&fixture.ws, &["artifact", "update", "--force"]);
+    assert!(
+        row(&output, "openapi").ends_with("in step; ran `tr a-z A-Z < openapi.json > client.txt`"),
+        "{output}"
+    );
+    assert_eq!(fs::read_to_string(&generated).unwrap(), spec.to_uppercase());
+
+    // A failing command is reported in its row and fails the command; the other copy is still written.
+    let manifest = fixture.read("monolit.toml");
+    fs::write(
+        fixture.ws.join("monolit.toml"),
+        manifest.replace(
+            "tr a-z A-Z < openapi.json > client.txt",
+            "echo no generator >&2; exit 4",
+        ),
+    )
+    .unwrap();
+    fs::write(fixture.clone_dir("backend").join("README.md"), "new api\n").unwrap();
+    let output = monolit_output(&fixture.ws, &["artifact", "update"]);
+    assert!(!output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "\
+artifact  copy                    state
+openapi   frontend/openapi.json   updated; `echo no generator >&2; exit 4` FAILED (exit 4)
+openapi   py-client/openapi.json  updated
+
+== frontend: `echo no generator >&2; exit 4` failed after frontend/openapi.json was written ==
+no generator
+
+fix what failed, then run `monolit artifact update --force`
+"
+    );
+    assert_eq!(fixture.read("py-client/openapi.json"), "new api\n");
+
+    let misplaced = fixture.read("monolit.toml").replace(
+        "after = { \"frontend/openapi.json\"",
+        "after = { \"frontend/other.json\"",
+    );
+    fs::write(fixture.ws.join("monolit.toml"), misplaced).unwrap();
+    let refused = stderr_of(&monolit_output(&fixture.ws, &["artifact", "check"]));
+    assert!(
+        refused.contains(
+            "artifact openapi: `after` names \"frontend/other.json\", which is not one of its copies"
+        ),
+        "{refused}"
+    );
+}
+
+#[test]
 fn feature_pr_lists_dependent_pull_requests_in_merge_order() {
     let fixture = Fixture::synced();
     monolit(

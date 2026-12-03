@@ -165,8 +165,13 @@ enum ArtifactCommand {
     /// Compare every copy with what its producer generates now; fails if any is out of date
     /// or its artifact cannot be produced
     Check,
-    /// Regenerate every copy from its producer's working tree; fails if an artifact cannot be produced
-    Update,
+    /// Regenerate every copy from its producer's working tree, and run the `after` command of
+    /// each copy it rewrote; fails if an artifact cannot be produced or a command fails
+    Update {
+        /// Run every `after` command, also for copies that were already in step
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -289,7 +294,7 @@ fn run(command: Command) -> Result<ExitCode> {
             // Failing lets scripts and agents treat a stale copy, or an artifact
             // that could not be produced, as an error.
             let all_well = match command {
-                ArtifactCommand::Update => artifact::update(&ws)?,
+                ArtifactCommand::Update { force } => artifact::update(&ws, force)?,
                 ArtifactCommand::Check => artifact::check(&ws)?,
             };
             if !all_well {

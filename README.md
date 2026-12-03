@@ -58,7 +58,7 @@ existing top-level git repo is kept; otherwise one is created. Inside a clone,
 | `deps [--suggest]` | Which repos depend on which, and how far each git pin is behind. `--suggest` lists what could be tidied. |
 | `test [--dry-run] [--force] [--quiet] [repo...]` | Test the repos a local change can reach, skipping what already passed. |
 | `link` / `unlink` | Make Rust consumers build against the sibling clones, and undo it. |
-| `artifact check` / `update` | Compare, or regenerate, copies of files one repo generates for others. |
+| `artifact check` / `update [--force]` | Compare, or regenerate, copies of files one repo generates for others. |
 | `feature start <name> <repo>...` | Branch those repos and write a brief at `features/<name>.md`. |
 | `feature pr <name> [--ready] [--force] [--title T]` | Push, and open a linked pull request per repo. |
 | `feature status [name]` | Commits, push state and each pull request's stage. |
@@ -122,6 +122,28 @@ copies = ["frontend/openapi.json", "py-client/openapi.json"]
 `monolit artifact check` fails if a copy is stale; `update` regenerates them
 from the producer's working tree. `command` runs through `sh`, so trust
 `monolit.toml` as you would a Makefile.
+
+A consumer often generates code of its own from its copy. Name that step and
+`update` runs it, in the consumer, whenever it rewrites the copy:
+
+```toml
+[[artifacts]]
+name = "openapi"
+from = "backend"
+path = "spec/openapi.json"
+copies = ["frontend/api/openapi.json"]
+after = { "frontend/api/openapi.json" = "npm run generate-client" }
+```
+
+- `update` runs the command only for a copy it rewrote. `update --force` runs
+  every `after` command, also where the copy was already in step.
+- A failing command is named in the copy's row, the end of its output is
+  printed, and `update` exits non-zero.
+- `check` never runs it. For a copy that is in step it prints one line saying
+  that `monolit artifact update --force` regenerates.
+- This runs a command inside a managed repo, and the command writes that
+  repo's own generated files. That is the same kind of write as copying the
+  artifact there, and it happens only because the manifest asks for it.
 
 An artifact that cannot be produced (its source file is not there yet, or its
 generator fails) becomes a row saying `cannot produce: <reason>`. The other

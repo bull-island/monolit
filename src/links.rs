@@ -1086,6 +1086,7 @@ sourced_pkg = { git = "https://example.com/acme/sourced.git", rev = "abc" }
             command: Some("make spec".to_string()),
             path: None,
             copies: copies.iter().map(|copy| copy.to_string()).collect(),
+            after: BTreeMap::new(),
         }
     }
 
