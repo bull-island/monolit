@@ -1873,7 +1873,7 @@ frontend  uncommitted changes  echo frontend-ok
 // ---- next ----
 
 #[test]
-fn the_generated_block_is_the_table_the_connections_and_three_lines() {
+fn the_generated_block_is_the_table_the_connections_and_four_lines() {
     let fixture = Fixture::synced();
     let block = fixture.read("CLAUDE.md");
     let bullets: Vec<&str> = block
@@ -1885,6 +1885,7 @@ fn the_generated_block_is_the_table_the_connections_and_three_lines() {
         [
             "- Before creating a branch or worktree: this workspace is in production mode: branches and worktrees are fine; a change that spans repos is a feature (`monolit feature start <name> <repo>...`).",
             "- Before ending a turn that changed code: run `monolit check`, then `monolit test`; they run only what the change reaches and skip what already passed.",
+            "- Before starting an agent that will edit a repo: run `monolit hold <repo>`, so its checks wait; when that agent has finished: `monolit release <repo>`, then `monolit check <repo>`, without waiting for agents in other repos.",
             "- After cloning or adding a repo, and whenever unsure what needs doing: run `monolit next`; `monolit --help` lists the rest.",
         ],
         "{block}"
@@ -1894,7 +1895,7 @@ fn the_generated_block_is_the_table_the_connections_and_three_lines() {
         "{block}"
     );
     assert!(
-        block.len() < 1_700,
+        block.len() < 1_900,
         "the block is {} bytes:\n{block}",
         block.len()
     );
@@ -2469,6 +2470,61 @@ fn the_after_turn_check_blocks_once_for_each_new_failure() {
     fs::write(backend.join("fixed.txt"), "").unwrap();
     assert_eq!(run_hook(&command).status.code(), Some(0));
     assert_eq!(timing_lines(&fixture).len(), 2);
+}
+
+#[test]
+fn a_held_repo_is_not_checked_until_it_is_released_while_others_still_are() {
+    let fixture = Fixture::synced();
+    set_repo_line(&fixture, "backend", "check = 'test ! -f broken.marker'");
+    set_repo_line(&fixture, "frontend", "check = 'test ! -f broken.marker'");
+    monolit(&fixture.ws, &["hook", "install", "--check"]);
+    let command = stop_hook(&fixture, " hook verify 1>&2");
+    fs::write(fixture.clone_dir("backend").join("broken.marker"), "").unwrap();
+
+    let held = monolit(&fixture.ws, &["hold", "backend"]);
+    assert_eq!(
+        held,
+        "holding backend: its check waits for `monolit release backend`\n"
+    );
+    assert_eq!(run_hook(&command).status.code(), Some(0));
+    let unnamed = monolit(&fixture.ws, &["check"]);
+    assert_eq!(
+        unnamed,
+        "backend: held, so not checked; `monolit release backend` when its work is done\n"
+    );
+    assert!(
+        monolit(&fixture.ws, &["status"]).contains("checks of backend held since "),
+        "status does not show the hold"
+    );
+
+    // Another repo is still checked while backend is held.
+    fs::write(fixture.clone_dir("frontend").join("broken.marker"), "").unwrap();
+    let blocked = run_hook(&command);
+    assert_eq!(blocked.status.code(), Some(2));
+    let reason = stderr_of(&blocked);
+    assert!(reason.contains("frontend  FAILED (exit 1)"), "{reason}");
+    assert!(!reason.contains("backend"), "{reason}");
+
+    // Naming a held repo checks it anyway; releasing it puts it back under the hook.
+    assert!(
+        !monolit_output(&fixture.ws, &["check", "backend"])
+            .status
+            .success()
+    );
+    fs::write(fixture.clone_dir("backend").join("more.txt"), "").unwrap();
+    assert_eq!(run_hook(&command).status.code(), Some(0));
+    monolit(&fixture.ws, &["release", "backend"]);
+    let blocked = run_hook(&command);
+    assert_eq!(blocked.status.code(), Some(2));
+    assert!(
+        stderr_of(&blocked).contains("backend   FAILED (exit 1)"),
+        "{}",
+        stderr_of(&blocked)
+    );
+    assert_eq!(
+        monolit(&fixture.ws, &["release", "backend"]),
+        "backend was not held\n"
+    );
 }
 
 #[test]

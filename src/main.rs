@@ -11,6 +11,7 @@ mod feature;
 mod forge;
 mod git;
 mod guard;
+mod hold;
 mod hook;
 mod ide;
 mod links;
@@ -196,6 +197,16 @@ enum Command {
         #[arg(long, conflicts_with_all = ["dry_run", "force", "quiet"])]
         accept: bool,
         /// Check these repos instead of those with local changes
+        repos: Vec<String>,
+    },
+    /// Keep the checks off these repos while their files are being changed
+    Hold {
+        #[arg(required = true)]
+        repos: Vec<String>,
+    },
+    /// Let the checks of these repos run again
+    Release {
+        #[arg(required = true)]
         repos: Vec<String>,
     },
     /// Show how long each repo's checks and tests take, from the runs monolit made
@@ -529,6 +540,8 @@ fn run(command: Command) -> Result<ExitCode> {
                 }
             }
         }
+        Command::Hold { repos } => hold::hold(&Workspace::discover()?, &repos)?,
+        Command::Release { repos } => hold::release(&Workspace::discover()?, &repos)?,
         Command::Timings { json } => timings::timings(&Workspace::discover()?, json)?,
         Command::Artifact { command } => {
             let ws = Workspace::discover()?;

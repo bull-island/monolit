@@ -65,6 +65,7 @@ existing top-level git repo is kept; otherwise one is created. Inside a clone,
 | `deps [--suggest]` | Which repos depend on which, and how far each git pin is behind. `--suggest` lists what could be tidied. |
 | `test [--dry-run] [--force] [--quiet] [repo...]` | Test the repos a local change can reach, skipping what already passed. |
 | `check [--dry-run] [--force] [--quiet] [repo...]` | Run each changed repo's own format, lint and type-check command, skipping what already passed. |
+| `hold <repo>...` / `release <repo>...` | Keep the checks off a repo while its files are being changed, and let them run again. |
 | `check --explain [repo...]` / `--accept <repo>` / `--confirm <repo>` | Set a check beside what the repo's CI declares; take up a suggested check; record that a check has been compared. |
 | `timings [--json]` | How long each repo's checks and tests take, from the runs monolit made. |
 | `link` / `unlink` | Make Rust consumers build against the sibling clones, and undo it. |
@@ -481,6 +482,14 @@ that checks the repos with local changes:
 - A check always runs to completion. monolit never times one out or kills it,
   and ending the session leaves a background check running.
 
+**While an agent is still writing.** A repo that is part-way through a change
+fails its check for reasons that are not faults. `monolit hold <repo>` keeps
+that repo out of the after-turn check, and out of `monolit check` unless it is
+named; `monolit release <repo>` puts it back. Holds are per repo, so a repo
+whose work is finished is checked without waiting for another's. `status` and
+`next` show `checks of <repo> held since ...`, so a hold that outlived its work
+is seen. Holds are kept in `.monolit/holds/`, per machine.
+
 ```toml
 [checks]
 slow_after_seconds = 120
@@ -534,8 +543,9 @@ monolit feature finish orders-v2     # after merging
 Every sync writes three layers, so an agent pays only for what it needs:
 
 1. **Index** in the top-level `CLAUDE.md`: one row per repo, how the repos
-   connect, and three lines, each tied to the moment it applies (before
-   creating a branch, before ending a turn, after adding a repo). Always in
+   connect, and four lines, each tied to the moment it applies (before
+   creating a branch, before ending a turn, before starting an agent, after
+   adding a repo). Always in
    context, so it is kept small; the rest is in `monolit --help`. Text outside
    the generated block is left alone.
 2. **Repo maps** in `.claude/rules/monolit-<repo>.md`, loaded only when the

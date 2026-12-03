@@ -566,7 +566,7 @@ fn write_index(root: &Path, rows: &[String], connections: &[String], mode: Mode)
         )
     };
     // Text here sits in an agent's context on every turn, so there is little of
-    // it: the table, the connections, and three lines, each tied to the moment
+    // it: the table, the connections, and four lines, each tied to the moment
     // it applies. Everything else is in `monolit --help`.
     let block = format!(
         "{INDEX_START}\n\
@@ -581,6 +581,9 @@ fn write_index(root: &Path, rows: &[String], connections: &[String], mode: Mode)
          - Before creating a branch or worktree: this workspace is in {} mode: {}.\n\
          - Before ending a turn that changed code: run `monolit check`, then `monolit test`; \
          they run only what the change reaches and skip what already passed.\n\
+         - Before starting an agent that will edit a repo: run `monolit hold <repo>`, so its \
+         checks wait; when that agent has finished: `monolit release <repo>`, then \
+         `monolit check <repo>`, without waiting for agents in other repos.\n\
          - After cloning or adding a repo, and whenever unsure what needs doing: run \
          `monolit next`; `monolit --help` lists the rest.\n\
          {INDEX_END}",

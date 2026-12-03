@@ -9,6 +9,7 @@ use anyhow::Result;
 use crate::artifact;
 use crate::check;
 use crate::guard;
+use crate::hold;
 use crate::manifest::{Mode, Workspace};
 use crate::status::{self, RepoStatus};
 use crate::unit;
@@ -54,6 +55,7 @@ fn everything(ws: &Workspace) -> Result<Vec<String>> {
         ));
     }
     lines.extend(check::background_lines(ws));
+    lines.extend(hold::lines(ws));
 
     // Work that exists nowhere else.
     let unsaved: Vec<&str> = cloned

@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::detect;
 use crate::git::{self, git};
+use crate::hold;
 use crate::hook::quote;
 use crate::manifest::{self, Workspace};
 use crate::snapshot;
@@ -78,7 +79,7 @@ fn fingerprint(ws: &Workspace, repo: &str, command: &str) -> Result<String> {
     testing::digest(&ws.root, &format!("check={command}\n{state}"))
 }
 
-fn require_repos(ws: &Workspace, repos: &[String]) -> Result<()> {
+pub fn require_repos(ws: &Workspace, repos: &[String]) -> Result<()> {
     for repo in repos {
         if !ws.manifest.repos.contains_key(repo) {
             bail!("{repo} is not a repo in this workspace");
@@ -90,13 +91,18 @@ fn require_repos(ws: &Workspace, repos: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Run the check of each named repo, or of every repo with local changes. A
-/// repo whose check already passed in its current state is skipped unless
-/// `options.force`.
+/// Run the check of each named repo, or of every repo with local changes that
+/// is not held. A repo whose check already passed in its current state is
+/// skipped unless `options.force`.
 pub fn check(ws: &Workspace, repos: &[String], options: &Options) -> Result<Outcome> {
     require_repos(ws, repos)?;
+    let mut notes = Vec::new();
     let selected: BTreeMap<String, String> = if repos.is_empty() {
-        testing::local_changes(ws)?
+        let (held, free): (BTreeMap<_, _>, BTreeMap<_, _>) = testing::local_changes(ws)?
+            .into_iter()
+            .partition(|(repo, _)| hold::is_held(ws, repo));
+        notes.extend(held.keys().map(|repo| hold::note(repo)));
+        free
     } else {
         repos
             .iter()
@@ -104,13 +110,17 @@ pub fn check(ws: &Workspace, repos: &[String], options: &Options) -> Result<Outc
             .collect()
     };
     if selected.is_empty() {
-        println!("no repo has local commits or edits; nothing to check");
+        if notes.is_empty() {
+            println!("no repo has local commits or edits; nothing to check");
+        }
+        for note in &notes {
+            println!("{note}");
+        }
         return Ok(Outcome::Passed);
     }
 
     let mut record = testing::read_record(ws, Kind::Check);
     let mut steps = Vec::new();
-    let mut notes = Vec::new();
     for (repo, why) in &selected {
         let configured = ws.manifest.repos[repo].check.as_ref();
         let mut idle = "no check configured";
@@ -585,8 +595,8 @@ fn is_slow(ws: &Workspace, repo: &str, command: &str) -> bool {
         .is_some_and(|(runs, median)| runs >= RUNS_BEFORE_SLOW && median > limit)
 }
 
-/// What the after-turn hook runs. For each repo with local changes: a fast
-/// check runs now, and a new failure blocks the stop once. A slow check is
+/// What the after-turn hook runs. For each repo with local changes that is not
+/// held: a fast check runs now, and a new failure blocks the stop once. A slow check is
 /// started in the background and never holds the turn; its result blocks the
 /// stop once, at the end of the first turn after it finishes.
 pub fn hook(ws: &Workspace) -> Result<ExitCode> {
@@ -597,6 +607,9 @@ pub fn hook(ws: &Workspace) -> Result<ExitCode> {
         let Some(command) = &ws.manifest.repos[&repo].check else {
             continue;
         };
+        if hold::is_held(ws, &repo) {
+            continue;
+        }
         if let Some(mut state) = read_background(ws, &repo)
             && state.finished.is_some()
             && !state.reported

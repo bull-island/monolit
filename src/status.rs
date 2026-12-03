@@ -9,6 +9,7 @@ use anyhow::Result;
 use crate::check;
 use crate::git::{self, git};
 use crate::guard;
+use crate::hold;
 use crate::ide;
 use crate::links;
 use crate::manifest::{Mode, Workspace};
@@ -287,6 +288,7 @@ pub fn status(ws: &Workspace, verbose: bool) -> Result<()> {
     }
     for line in check::background_lines(ws)
         .into_iter()
+        .chain(hold::lines(ws))
         .chain(check::outdated_confirmations(ws))
     {
         println!("{line}");
