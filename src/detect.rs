@@ -1,7 +1,7 @@
 //! Works out what a repo is from the files at its root: its stack, a one-line
 //! description, and how to build and test it. Values in the manifest win.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::git::Tree;
 use crate::manifest::RepoSpec;
@@ -65,6 +65,7 @@ pub fn detect(tree: &mut Tree, name: &str, spec: &RepoSpec) -> RepoInfo {
     rust(tree, name, &mut found);
     python(tree, &mut found);
     node(tree, &mut found);
+    jvm(tree, &mut found);
     if tree.has("CMakeLists.txt") {
         found.add(
             "C++",
@@ -72,6 +73,15 @@ pub fn detect(tree: &mut Tree, name: &str, spec: &RepoSpec) -> RepoInfo {
             Some("cmake -B build && cmake --build build"),
             Some("ctest --test-dir build"),
         );
+    }
+    // A task runner at the root is how the repo's own people run things, and
+    // its targets carry setup the language's default command knows nothing of.
+    let tasks = taskfile_tasks(tree);
+    if tasks.contains("build") {
+        found.build = Some("task build".to_string());
+    }
+    if tasks.contains("test") {
+        found.test = Some("task test".to_string());
     }
 
     let description = spec
@@ -92,11 +102,7 @@ pub fn detect(tree: &mut Tree, name: &str, spec: &RepoSpec) -> RepoInfo {
         docs.push("docs/".to_string());
     }
     RepoInfo {
-        stack: if found.stacks.is_empty() {
-            dominant_languages(tree.files().keys().map(String::as_str))
-        } else {
-            found.stacks.join(" + ")
-        },
+        stack: stack(&found.stacks, tree.files().keys().map(String::as_str)),
         description: truncate(&description, MAX_DESCRIPTION_CHARS),
         build: spec.build.clone().or(found.build),
         test: spec.test.clone().or(found.test),
@@ -167,6 +173,92 @@ fn node(tree: &mut Tree, found: &mut Found) {
     );
 }
 
+/// Gradle and Maven projects. The wrapper script, when the repo carries one,
+/// is the build its people use.
+fn jvm(tree: &mut Tree, found: &mut Found) {
+    const GRADLE: [&str; 4] = [
+        "build.gradle",
+        "build.gradle.kts",
+        "settings.gradle",
+        "settings.gradle.kts",
+    ];
+    let (tool, build, test) = if GRADLE.iter().any(|file| tree.has(file)) {
+        let gradle = if tree.has("gradlew") {
+            "./gradlew"
+        } else {
+            "gradle"
+        };
+        (gradle, "build", "test")
+    } else if tree.has("pom.xml") {
+        let maven = if tree.has("mvnw") { "./mvnw" } else { "mvn" };
+        (maven, "package", "test")
+    } else {
+        return;
+    };
+    let count = |extension: &str| {
+        tree.files()
+            .keys()
+            .filter(|path| path.ends_with(extension))
+            .count()
+    };
+    let stack = if count(".kt") > count(".java") {
+        "Kotlin"
+    } else {
+        "Java"
+    };
+    found.add(
+        stack,
+        None,
+        Some(&format!("{tool} {build}")),
+        Some(&format!("{tool} {test}")),
+    );
+}
+
+/// The names of the tasks a root `Taskfile.yml` defines. Read as text: the
+/// keys one level under a top-level `tasks:`.
+pub fn taskfile_tasks(tree: &mut Tree) -> BTreeSet<String> {
+    const NAMES: [&str; 4] = [
+        "Taskfile.yml",
+        "Taskfile.yaml",
+        "taskfile.yml",
+        "taskfile.yaml",
+    ];
+    NAMES
+        .iter()
+        .find_map(|name| tree.read_text(name))
+        .map(|text| task_names(&text))
+        .unwrap_or_default()
+}
+
+fn task_names(taskfile: &str) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    let mut lines = taskfile
+        .lines()
+        .skip_while(|line| line.trim_end() != "tasks:");
+    lines.next();
+    let mut task_indent = None;
+    for line in lines {
+        let content = line.trim();
+        if content.is_empty() || content.starts_with('#') {
+            continue;
+        }
+        let indent = line.len() - line.trim_start().len();
+        if indent == 0 {
+            break;
+        }
+        if indent != *task_indent.get_or_insert(indent) {
+            continue;
+        }
+        let key = content
+            .strip_suffix(':')
+            .or_else(|| content.split_once(": ").map(|(key, _)| key));
+        if let Some(key) = key {
+            names.insert(key.trim_matches(['"', '\'']).to_string());
+        }
+    }
+    names
+}
+
 /// The `packageManager` field is an explicit choice; otherwise go by the lockfile.
 fn node_manager(tree: &Tree, declared: &str) -> &'static str {
     NODE_MANAGERS
@@ -180,11 +272,60 @@ fn node_manager(tree: &Tree, declared: &str) -> &'static str {
         .map_or("npm", |(name, _)| name)
 }
 
+/// What a path counts as when a repo is described by what it mostly holds.
+/// Terraform counts beside the programming languages, so that an
+/// infrastructure repo is not named after its few helper scripts.
+fn language(path: &str) -> Option<&'static str> {
+    if path.ends_with(".tf") {
+        Some("Terraform")
+    } else {
+        symbols::language(path)
+    }
+}
+
+/// The repo's stack: what its build files say, or failing that what it mostly
+/// holds, with the kinds of infrastructure it describes named first.
+fn stack<'a>(from_build_files: &[&'static str], paths: impl Iterator<Item = &'a str>) -> String {
+    let paths: Vec<&str> = paths.collect();
+    let file_name = |path: &&str| path.rsplit('/').next().unwrap_or(path).to_string();
+    let has = |names: &[&str]| {
+        paths
+            .iter()
+            .map(file_name)
+            .any(|file| names.contains(&file.as_str()))
+    };
+    let mut parts = Vec::new();
+    if has(&["Chart.yaml", "Chart.yml"]) {
+        parts.push("Helm".to_string());
+    }
+    if has(&["kustomization.yaml", "kustomization.yml", "Kustomization"]) {
+        parts.push("Kubernetes".to_string());
+    }
+    if from_build_files.is_empty() {
+        let languages = dominant_languages(paths.iter().copied());
+        if languages != "unknown" || parts.is_empty() {
+            parts.push(languages);
+        }
+    } else {
+        // Build files for some helper code do not make an infrastructure repo a code repo.
+        let terraform = paths.iter().filter(|path| path.ends_with(".tf")).count();
+        let source = paths
+            .iter()
+            .filter(|path| symbols::language(path).is_some())
+            .count();
+        if terraform > source {
+            parts.push("Terraform".to_string());
+        }
+        parts.extend(from_build_files.iter().map(|stack| stack.to_string()));
+    }
+    parts.join(" + ")
+}
+
 /// With no build file at the root (a repo of several projects, say), name the
 /// languages that each make up at least a tenth of the source files.
 fn dominant_languages<'a>(paths: impl Iterator<Item = &'a str>) -> String {
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-    for language in paths.filter_map(symbols::language) {
+    for language in paths.filter_map(language) {
         *counts.entry(language).or_default() += 1;
     }
     let total: usize = counts.values().sum();
@@ -267,6 +408,39 @@ mod tests {
         paths.extend(["tools/x.py", "README.md", "Makefile"]);
         assert_eq!(dominant_languages(paths.into_iter()), "Rust + TypeScript");
         assert_eq!(dominant_languages(["README.md"].into_iter()), "unknown");
+    }
+
+    #[test]
+    fn infrastructure_is_named_before_the_scripts_beside_it() {
+        let mut paths = vec!["modules/net/main.tf"; 12];
+        paths.push("scripts/deploy.py");
+        assert_eq!(stack(&[], paths.iter().copied()), "Terraform");
+        assert_eq!(
+            stack(&["Python"], paths.iter().copied()),
+            "Terraform + Python"
+        );
+        assert_eq!(
+            stack(&["Python"], ["a.tf", "a.py", "b.py"].into_iter()),
+            "Python"
+        );
+
+        let gitops = [
+            "apps/web/Chart.yaml",
+            "apps/web/templates/deployment.yaml",
+            "clusters/prod/kustomization.yaml",
+        ];
+        assert_eq!(stack(&[], gitops.into_iter()), "Helm + Kubernetes");
+        assert_eq!(stack(&[], ["notes.txt"].into_iter()), "unknown");
+    }
+
+    #[test]
+    fn task_names_are_the_keys_under_tasks() {
+        let taskfile = "version: '3'\n\nvars:\n  test: not a task\n\ntasks:\n  default:\n    cmds:\n      - task: test\n\n  # runs the suite\n  test:\n    env:\n      build: nested, not a task\n    cmds: [pytest]\n  \"lint:fix\": ruff check --fix\n  check: {cmds: [ruff check]}\n\nincludes:\n  build: ./other\n";
+        assert_eq!(
+            task_names(taskfile),
+            BTreeSet::from(["default", "test", "lint:fix", "check"].map(String::from))
+        );
+        assert!(task_names("version: '3'\n").is_empty());
     }
 
     #[test]

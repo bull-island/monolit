@@ -165,6 +165,26 @@ impl Fixture {
         )
     }
 
+    /// Publish one more upstream repo holding `files`, and add it to the workspace.
+    fn add_repo(&self, name: &str, files: &[(&str, &str)]) {
+        let work = self.work.join(name);
+        for (path, content) in files {
+            let file = work.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, content).unwrap();
+        }
+        git(&work, &["init", "--quiet", "--initial-branch=main"]);
+        git(&work, &["add", "--all"]);
+        git(&work, &["commit", "--quiet", "--message", "Initial import"]);
+        let bare = self.upstream.join(format!("{name}.git"));
+        git(
+            &self.work,
+            &["clone", "--quiet", "--bare", name, bare.to_str().unwrap()],
+        );
+        git(&work, &["remote", "add", "origin", &self.url(name)]);
+        monolit(&self.ws, &["add", &self.url(name)]);
+    }
+
     /// A workspace with all four repos added and synced.
     fn synced() -> Self {
         let fixture = Self::new();
@@ -934,6 +954,78 @@ fn map_writes_the_index_and_a_path_scoped_rule_per_repo() {
         py_client.contains("  - `client.py`: DEFAULT_BASE_URL, Client, parse_items"),
         "{py_client}"
     );
+}
+
+#[test]
+fn the_map_recognises_jvm_builds_task_runners_and_infrastructure() {
+    let fixture = Fixture::new();
+    monolit(&fixture.ws, &["init"]);
+    fixture.add_repo(
+        "billing",
+        &[
+            ("README.md", "# billing\n\nInvoices.\n"),
+            ("build.gradle.kts", "plugins { java }\n"),
+            ("gradlew", "#!/bin/sh\n"),
+            ("src/main/java/App.java", "class App {}\n"),
+        ],
+    );
+    fixture.add_repo(
+        "ledger",
+        &[
+            ("README.md", "# ledger\n\nDouble entry.\n"),
+            ("pom.xml", "<project />\n"),
+            ("src/main/kotlin/App.kt", "class App\n"),
+        ],
+    );
+    fixture.add_repo(
+        "reports",
+        &[
+            ("README.md", "# reports\n\nMonthly reports.\n"),
+            ("pyproject.toml", "[project]\nname = \"reports\"\n"),
+            (
+                "Taskfile.yml",
+                "version: '3'\n\ntasks:\n  test:\n    env: {DATABASE_URL: sqlite://}\n    cmds: [uv run pytest tests/unit]\n  lint:\n    cmds: [ruff check]\n",
+            ),
+        ],
+    );
+    fixture.add_repo(
+        "platform",
+        &[
+            ("README.md", "# platform\n\nCloud resources.\n"),
+            ("main.tf", "\n"),
+            ("network/main.tf", "\n"),
+            ("network/variables.tf", "\n"),
+            ("cluster/main.tf", "\n"),
+            ("cluster/outputs.tf", "\n"),
+            ("cluster/nodes.tf", "\n"),
+            ("dns/main.tf", "\n"),
+            ("dns/records.tf", "\n"),
+            ("iam/main.tf", "\n"),
+            ("iam/roles.tf", "\n"),
+            ("scripts/rotate.py", "print('rotate')\n"),
+        ],
+    );
+    fixture.add_repo(
+        "deployments",
+        &[
+            ("README.md", "# deployments\n\nWhat runs where.\n"),
+            ("apps/web/Chart.yaml", "name: web\n"),
+            ("apps/web/templates/deployment.yaml", "kind: Deployment\n"),
+            ("clusters/prod/kustomization.yaml", "resources: []\n"),
+        ],
+    );
+    monolit(&fixture.ws, &["sync"]);
+
+    let index = fixture.read("CLAUDE.md");
+    for row in [
+        "| `billing/` | Java | Invoices. | `./gradlew build` | `./gradlew test` |",
+        "| `ledger/` | Kotlin | Double entry. | `mvn package` | `mvn test` |",
+        "| `reports/` | Python | Monthly reports. | `uv sync` | `task test` |",
+        "| `platform/` | Terraform | Cloud resources. | - | - |",
+        "| `deployments/` | Helm + Kubernetes | What runs where. | - | - |",
+    ] {
+        assert!(index.contains(row), "missing index row {row}\nin:\n{index}");
+    }
 }
 
 #[test]

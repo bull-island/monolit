@@ -369,6 +369,23 @@ they saved in searching. To turn it on:
 layout = true
 ```
 
+What is detected, from the files at each repo's root:
+
+| Found | Stack | Build and test |
+|---|---|---|
+| `Cargo.toml` | Rust | `cargo build`, `cargo test` |
+| `pyproject.toml` | Python | `uv` or, with `poetry.lock`, `poetry` |
+| `package.json` | TypeScript or JavaScript | its `build` and `test` scripts, through the package manager its lockfile names |
+| `build.gradle(.kts)`, `settings.gradle(.kts)` | Java, or Kotlin if `.kt` files outnumber `.java` | `./gradlew build`, `./gradlew test` (plain `gradle` without the wrapper) |
+| `pom.xml` | Java or Kotlin | `./mvnw package`, `./mvnw test` (plain `mvn` without the wrapper) |
+| `CMakeLists.txt` | C++ | `cmake`, `ctest` |
+| `Taskfile.yml` with a `build` or `test` task | as above | `task build`, `task test`, in place of the language's default |
+| mostly `*.tf` files | Terraform | none |
+| a `Chart.yaml`, a `kustomization.yaml` | Helm, Kubernetes | none |
+
+With no build file at the root, the stack is whatever makes up at least a
+tenth of the repo's source and Terraform files.
+
 Detected stack, description and commands can be overridden per repo:
 
 ```toml
