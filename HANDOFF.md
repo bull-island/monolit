@@ -15,7 +15,7 @@ reproduce it with the fixtures in `fixtures/repos/`.
 
 ## Where things stand
 
-Everything in the README is built, and `cargo test` passes (45 unit and 48
+Everything in the README is built, and `cargo test` passes (65 unit and 68
 end-to-end tests) against four small fixture repos.
 
 Beyond the fixtures, one sandbox trial ran on ten public Python, TypeScript and
@@ -25,12 +25,21 @@ worked, and three rough edges were fixed. The benchmark was also re-run;
 `OPINIONS.md` has the numbers. In short: the map saves turns, not tokens, and
 the leaner map is now the default.
 
+Since then a working day ran in place on the real workspace (the second set
+of findings below), and what it asked for was built: snapshots, units, the
+leak guard, checks and timings, modes and `next`. All of that is tested on the
+fixtures only.
+
 Still never exercised for real:
 
-- **The owner's actual repos.** Everything above is public code.
-- **The after-turn test hook** (`monolit hook install --test`). Its command
-  was run through a shell in tests, never by a live Claude Code session.
-- **The session-start hook** (`monolit hook install`). Same.
+- **Everything built after the working day.** Snapshots and restore, units,
+  `guard`, `check` (in the background too), `timings`, modes and `next` have
+  run only against the fixtures.
+- **Every hook** (`monolit hook install`, with `--test`, `--check`, `--guard`,
+  and prototype mode's refusal of new branches). Their commands were run
+  through a shell in tests, never by a live Claude Code session. Whether a
+  session really opens on `next`'s output, and whether a background check
+  really outlives the session that started it, are both unverified.
 - **Failing instead of waiting on a credential prompt**, in the scheduled sync
   and the hooks. Every remote tried so far was public or local.
 - **Rust linking and artifacts** outside the fixtures.
@@ -150,6 +159,62 @@ anything private.
 - **Not tried:** the session-start and after-turn hooks (need a live session
   in the workspace), `feature`, Rust linking, and anything in place.
 
+### Findings from a working day in place (2026-12-03)
+
+The workspace: eleven clones in a folder that is an IDE project, three of them
+on one long-lived branch each with thousands of lines of uncommitted work. An
+agent did the coding, with subagents. What follows is the record.
+
+- **Used:** `add`, `sync`, `status`, `artifact check`, and `--help` on each.
+  The hint in `sync`'s output about `--rebase` was read and understood.
+- **Not used once, though the generated block said to:** `find`, `refs`,
+  `test`, `deps`, `feature`. The agent used its own search tools and the exact
+  check and test commands in the workspace's own quality doc and each repo's
+  instructions.
+- **Uncommitted work had no protection.** All the day's work existed only as
+  uncommitted changes; earlier sessions had saved patch files by hand before
+  each piece of work. Answered by `snapshot`, on the timer and at session
+  start.
+- **The log of work was written by hand.** The owner wants one branch per
+  repo, everything uncommitted, and a record of which piece of work touched
+  which files, to cut branches along later. Answered by `unit`.
+- **The tool's name leaked.** The agent recommended the artifact mechanism for
+  a file shared between two repos, and docstrings telling colleagues to run a
+  monolit command got into both. No colleague has monolit. The owner caught
+  it. Answered by `guard`, which fails the turn.
+- **`artifact update` left generated code stale.** It copied a vendored spec
+  into the consumer, whose own generator then had to be rerun by hand before
+  the consumer's drift check passed. Answered by `after`.
+- **One artifact's error hid the other.** A newly declared artifact whose
+  source did not exist yet stopped `artifact check` before it reached the
+  second. Fixed: a row per artifact.
+- **Cloning one repo moved two others.** `sync` was the only way to clone a
+  newly added repo, and it fast-forwarded two unrelated clean clones. Answered
+  by `sync <repo>`.
+- **The new clone looked ignored in the IDE** until the IDE's list of git
+  roots was edited by hand. Answered by `[ide] intellij = true`.
+- **Work was duplicated** across a second branch and worktree per repo, which
+  the owner had to ask to have removed; `status` showed neither. Answered by
+  the counts in `status`, and by prototype mode.
+- **Two branches were behind upstream with large uncommitted work on top,**
+  and nothing said which files would collide. Answered by "changed on both
+  sides" in `status`, from file names only.
+- **Detection:** a Java service built with Gradle was "unknown" with no build
+  or test command, beside the two mislabelled repos in the first findings.
+  Both active repos' real commands live in a task runner. Answered in
+  `detect`.
+- **Typing each repo's checks by hand** went wrong on quoting a file list.
+  Answered by `check` and `{files}`.
+
+Things for the owner to do outside this repo:
+
+- Name `monolit check <repo>` in the workspace's own quality doc as the way to
+  run a repo's checks. That doc won over the generated block all day; unless
+  it points at `check`, `check` will go unused and `timings` will stay empty.
+- Set `mode = "prototype"`, then `monolit hook install --check --guard` and
+  `monolit schedule install`, so the protective parts run without being asked.
+- After a week, look at what was actually used and delete the rest.
+
 ## Decisions already made
 
 - **Test selection is by input fingerprint**, as build systems do it: a repo
@@ -160,6 +225,16 @@ anything private.
   rewriting or importing. Colleagues must not have to change anything.
 - **JavaScript and TypeScript linking is deferred** until `monolit deps` on
   the real repos shows it is needed.
+- **Decided by the owner on 2026-12-03.** Snapshots live under `.monolit/` in
+  the workspace folder and are kept for 7 days. The leak guard fails the turn;
+  it does not just warn. A check always runs to completion, and one that
+  usually takes over two minutes runs in the background with changes
+  coalesced. Timings are a table in the terminal first; no web page yet. His
+  workspace runs in prototype mode for now.
+- **Deferred until there is something to work from:** `unit branch <name>`
+  (cutting a branch from a unit's patch; it needs an answer for units that
+  share files) and `check --audit` (comparing local check results with CI's
+  verdict on pushed commits; nothing is pushed in prototype mode).
 - **Nothing new goes into the agent's standing context.** The benchmark showed
   text loaded every turn costs more than it saves, while on-demand lookups
   (`monolit find`) help. Any future index, such as a function-level call

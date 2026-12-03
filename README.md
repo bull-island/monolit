@@ -616,3 +616,8 @@ Later:
 - Being told when a pull request merges, rather than asking with
   `feature status`.
 - Scheduled sync on Linux.
+- `unit branch <name>`: cutting a branch from a unit's patch, once there is an
+  answer for units that share files.
+- `check --audit`: listing pushed commits whose local check passed and whose
+  CI then failed on a lint, format or type job, as evidence that a check is
+  missing something. It needs pushed work to compare against.

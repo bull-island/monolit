@@ -9,6 +9,10 @@ judgements, not facts. Revise them when evidence arrives.
 Worth trying. Not yet proven. The first trial on a real workspace
 (`HANDOFF.md`) is the verdict, and deleting features is an acceptable outcome.
 
+Revised 2026-12-03, after a working day on the real workspace: the plumbing
+earned its place and the guidance did not. See "What the first working day
+showed" below. What was built in answer to that day is itself untried.
+
 ## Why it was reasonable to build
 
 - The problem is real: about ten separate repos, features that span them
@@ -26,10 +30,12 @@ Worth trying. Not yet proven. The first trial on a real workspace
 - **The map does not save tokens or money, as measured.** See "What was
   measured" below. It saves turns and time. An earlier reading of 11-14% fewer
   tokens on Haiku did not reproduce.
-- **Nothing has run on the owner's real repos.** The tests use four fixture
+- **Little has run on the owner's real repos.** The tests use four fixture
   repos of a few files each. One trial ran on ten public Python, TypeScript and
   Rust repos (about 5,800 files): sync, the dependency graph, test selection and
   Python linking worked, and it exposed three rough edges that were then fixed.
+  One working day then ran in place on the real workspace, and used five
+  commands (below).
 - **It grew fast.** Most commands were added in one day. Several were built
   on a guess, not on an observed need:
   - `refs` overlaps with a plain search.
@@ -77,6 +83,66 @@ repeats.
 
 On this evidence the lean map was made the default the same day.
 
+## What the first working day showed
+
+2026-12-03: one working day in the owner's real workspace, monolit installed in
+place. Eleven clones, three of them carrying a long-lived branch each with
+thousands of lines of uncommitted work. An agent did the coding, with
+subagents. One day, one workspace, one agent: an observation, not a
+measurement.
+
+**Used, at the moment of need:** `add`, `sync`, `status`, `artifact check`,
+and `--help` on each. A hint printed by `sync` in its own output ("`monolit
+sync --rebase` rebases it") was read and understood.
+
+**Not used once, although the generated `CLAUDE.md` block told the agent to:**
+`find`, `refs`, `test`, `deps`, `feature`. The agent searched with its own
+tools and ran each repo's native check and test commands, because the
+workspace's own quality doc and each repo's instructions gave exact commands,
+and those won.
+
+What this supports:
+
+- The scepticism above about commands built on a guess. `refs` and `deps
+  --suggest` were already doubted; `find` and `test`, listed below as likely
+  to earn their place, went unused as well.
+- Standing instructions do not make an agent use a command. Nine bullets of
+  equal weight in the block were followed by none. The one piece of guidance
+  that demonstrably landed was a hint in a command's own output. The benchmark
+  had already shown that the block's text costs tokens on every turn; the day
+  showed that most of it bought nothing.
+- What was missing was protection, not navigation. All the day's work existed
+  only as uncommitted changes, guarded by patch files saved by hand; a log of
+  which piece of work touched which files was written by hand afterwards; the
+  tool's own name leaked into two repos' docstrings and was caught by the
+  owner, not by a tool; work was briefly duplicated across a second branch and
+  worktree per repo.
+- A command an agent must remember to call will not be called. Anything
+  protective has to run from the timer or a hook.
+
+What it does not show: that `find`, `refs`, `test` or `deps` are useless. They
+were not tried, which is different from tried and found wanting, and in
+prototype mode (one uncommitted branch per repo) `feature` had no part to
+play. But "unused when the agent had another way" is the result so far.
+
+What was built in answer (snapshots, units, the leak guard, checks and
+timings, modes, `next`, a shorter block) follows the two lessons: it runs
+from hooks and the timer, and it teaches through output. **None of it has run
+on the real workspace.** It was built in one session, on the fixtures, by the
+same kind of agent whose guesses the day had just disproved. Treat every part
+of it as unproven until it has been seen to help, and note in particular:
+
+- The hooks (session start, after a turn, before a tool call) have been run
+  through a shell in tests, never by a live Claude Code session.
+- The background check's claim to outlive a session is untested outside the
+  test's own process tree.
+- Whether an agent reads `next` at the start of a session, as it read `sync`'s
+  hint, is the bet the whole of the last feature rests on.
+
+If the same day were repeated and `check`, `test` and `find` were still not
+used, the honest step is to remove them from the block entirely and judge
+again whether they stay in the tool.
+
 ## What already exists
 
 - Syncing and running commands across repos: `mani`, `meta`, Google's `repo`,
@@ -91,15 +157,24 @@ right call.
 
 ## A guess at what earns its place
 
-Likely: `sync` and `status`, the code map and `find`, `test` with its
-fingerprints, `feature` pull requests.
+Before the working day: likely `sync` and `status`, the code map and `find`,
+`test` with its fingerprints, `feature` pull requests; everything else
+unproven.
 
-Unproven: everything else. Judge each by whether it is used during the trial.
+After it: `sync`, `status`, `add` and `artifact check` were used and earned
+their place. `find`, `test` and `feature` were not used; they are now guesses
+like the rest. Snapshots and units answer problems that were observed, which
+is a better start than a guess, but they have not been seen to work there.
+
+Judge each by whether it is used in the next week on the real workspace.
 
 ## For the next agent
 
 - Do not add features to this on a guess. Ask what was observed on the real
   workspace first.
+- Do not add a command that relies on an agent remembering to call it. Run it
+  from a hook or the timer, or make an existing command's output point to it.
+- Do not add text to the generated `CLAUDE.md` block. It was cut for a reason.
 - Prefer removing something unused to polishing it.
 - If you measure, say what was measured and on what; do not round a modest
   result up.
