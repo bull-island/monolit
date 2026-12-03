@@ -16,8 +16,6 @@ use crate::git::{self, git};
 use crate::manifest::Workspace;
 use crate::sync::print_table;
 
-/// The hits the after-turn hook last handed to the agent, so it hands each set over once.
-const REPORTED: &str = ".monolit/guard-reported";
 /// Larger untracked files are data, not prose or code someone typed a name into.
 const MAX_UNTRACKED_BYTES: u64 = 1 << 20;
 
@@ -186,31 +184,20 @@ pub fn guard(ws: &Workspace) -> Result<bool> {
     Ok(false)
 }
 
-/// What the after-turn hook runs. A set of hits blocks the stop once: the same
-/// hits with nothing new among them are not reported again, so Claude is never
-/// held in a turn over a word the user has decided to keep.
+/// What the after-turn hook runs. Any hit fails the turn: the rows go back to
+/// Claude, which cannot finish until the words are gone. The owner chose
+/// failing over warning; a word that must stay is his to allow in the manifest.
 pub fn hook(ws: &Workspace) -> Result<ExitCode> {
     let hits = scan(ws)?;
-    let path = ws.root.join(REPORTED);
-    let found: Vec<String> = rows(&hits).iter().map(|row| row.join("\t")).collect();
-    let reported = fs::read_to_string(&path).unwrap_or_default();
-    let reported: Vec<&str> = reported.lines().collect();
-    let anything_new = found.iter().any(|hit| !reported.contains(&hit.as_str()));
-    if found.is_empty() {
-        // Nothing to remember; a word that comes back is reported afresh.
-        let _ = fs::remove_file(&path);
-    } else {
-        fs::create_dir_all(ws.root.join(".monolit"))?;
-        fs::write(&path, found.join("\n") + "\n")?;
-    }
-    if !anything_new {
+    if hits.is_empty() {
         return Ok(ExitCode::SUCCESS);
     }
     print_table(["repo", "file:line", "word"], &rows(&hits));
     println!(
         "\nThese lines would put a guarded word into a repo that colleagues share, who do not \
-         use this workspace's tooling. Take the word out of each line, or tell the user why it \
-         should stay."
+         use this workspace's tooling. Take the word out of each line; the turn cannot finish \
+         while one is there. Only the user can allow a word, under `[guard] words` in \
+         monolit.toml."
     );
     Ok(ExitCode::from(2))
 }

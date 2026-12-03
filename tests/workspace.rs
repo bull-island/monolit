@@ -2385,7 +2385,7 @@ shared-lib  NOTES.md:5  half-finished
 }
 
 #[test]
-fn the_after_turn_guard_hands_each_new_word_back_once() {
+fn the_after_turn_guard_fails_the_turn_until_the_word_is_gone() {
     let fixture = Fixture::synced();
     monolit(&fixture.ws, &["hook", "install", "--guard", "--test"]);
     let settings = hook_settings(&fixture);
@@ -2418,17 +2418,17 @@ fn the_after_turn_guard_hands_each_new_word_back_once() {
 repo     file:line   word
 backend  NOTES.md:1  monolit
 
-These lines would put a guarded word into a repo that colleagues share, who do not use this workspace's tooling. Take the word out of each line, or tell the user why it should stay.
+These lines would put a guarded word into a repo that colleagues share, who do not use this workspace's tooling. Take the word out of each line; the turn cannot finish while one is there. Only the user can allow a word, under `[guard] words` in monolit.toml.
 "
     );
-    // The same word again does not hold the turn; another one does, and so does one that returns.
-    assert_eq!(guard().status.code(), Some(0));
-    fs::write(&notes, "kept in step by monolit\nand again by monolit\n").unwrap();
+    // It fails the turn for as long as the word is there, and lets it finish once it is gone.
     assert_eq!(guard().status.code(), Some(2));
     fs::write(&notes, "kept in step\n").unwrap();
     assert_eq!(guard().status.code(), Some(0));
+    // The user allows a word by taking it off the list.
     fs::write(&notes, "kept in step by monolit\n").unwrap();
-    assert_eq!(guard().status.code(), Some(2));
+    append(&fixture.ws.join("monolit.toml"), "\n[guard]\nwords = []\n");
+    assert_eq!(guard().status.code(), Some(0));
 
     monolit(&fixture.ws, &["hook", "remove"]);
     assert_eq!(hook_settings(&fixture), json!({}));

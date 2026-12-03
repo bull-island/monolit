@@ -122,8 +122,9 @@ backend   src/openapi.rs:14   monolit
 
 - **In `status`.** A repo with hits shows `N guarded words in the diff`.
 - **After every Claude turn.** `monolit hook install --guard` adds a `Stop`
-  hook that runs the same scan. New hits keep the turn going and are handed to
-  Claude once; hits it has already been told about do not hold it again.
+  hook that runs the same scan. Any hit fails the turn: the rows go back to
+  Claude, and it cannot finish until the words are gone. It fails rather than
+  warns on purpose. To let a word through, take it out of `[guard] words`.
 
 ## How the repos connect
 
