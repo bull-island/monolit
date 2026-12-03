@@ -545,12 +545,90 @@ fn status_describes_each_checkout_without_fetching() {
         "{output}"
     );
     assert!(
-        row(&output, "frontend").ends_with("uncommitted changes"),
+        row(&output, "frontend").ends_with("uncommitted changes, never snapshotted"),
         "{output}"
     );
     assert!(
         row(&output, "shared-lib").ends_with("clean, level with origin/main"),
         "{output}"
+    );
+}
+
+#[test]
+fn status_counts_what_needs_attention_and_verbose_names_it() {
+    let fixture = Fixture::synced();
+    let (start, hour) = (1_800_000_000, 3_600);
+
+    // backend: a second branch, and a worktree on a third.
+    let backend = fixture.clone_dir("backend");
+    git(&backend, &["branch", "spike"]);
+    let worktree = fixture.work.join("backend-elsewhere");
+    git(
+        &backend,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "elsewhere",
+            worktree.to_str().unwrap(),
+        ],
+    );
+
+    // frontend: uncommitted edits, one of them to a file upstream then changes too.
+    let frontend = fixture.clone_dir("frontend");
+    append(&frontend.join("README.md"), "local edit\n");
+    append(&frontend.join("tsconfig.json"), "\n");
+    fixture.push_upstream("frontend", "README.md", "# frontend\n\nUpstream edit.\n");
+    fixture.push_upstream("frontend", "package.json", "{}\n");
+
+    // shared-lib: a local commit and an upstream commit to the same file.
+    let library = fixture.clone_dir("shared-lib");
+    commit(&library, "src/model.rs", "// ours\n");
+    fixture.push_upstream("shared-lib", "src/model.rs", "// theirs\n");
+    fixture.push_upstream("shared-lib", "README.md", "# shared-lib\n\nTheirs.\n");
+
+    monolit_at(&fixture.ws, start, &["sync"]);
+    assert_eq!(
+        monolit_at(&fixture.ws, start, &["status"]),
+        "\
+repo        branch  state (as of last sync)
+backend     main    1 extra worktree, 2 extra local branches
+frontend    main    2 behind origin/main, uncommitted changes, 1 file changed on both sides, never snapshotted
+py-client   main    clean, level with origin/main
+shared-lib  main    1 ahead of origin/main, 2 behind origin/main, 1 file changed on both sides
+`monolit status --verbose` names the files, worktrees and branches counted above
+files changed on both sides are where a rebase could conflict; this goes by file names only
+`monolit snapshot` saves the uncommitted work now
+"
+    );
+
+    // A fresh snapshot is not worth a mention; one over an hour old is.
+    monolit_at(&fixture.ws, start, &["snapshot"]);
+    let status = monolit_at(&fixture.ws, start + hour / 2, &["status"]);
+    assert!(
+        row(&status, "frontend").ends_with("1 file changed on both sides"),
+        "{status}"
+    );
+    assert!(!status.contains("monolit snapshot"), "{status}");
+    assert_eq!(
+        monolit_at(&fixture.ws, start + 3 * hour, &["status", "--verbose"]),
+        format!(
+            "\
+repo        branch  state (as of last sync)
+backend     main    1 extra worktree, 2 extra local branches
+frontend    main    2 behind origin/main, uncommitted changes, 1 file changed on both sides, last snapshot 3 hours ago
+py-client   main    clean, level with origin/main
+shared-lib  main    1 ahead of origin/main, 2 behind origin/main, 1 file changed on both sides
+backend: extra worktrees: {}
+backend: extra local branches: elsewhere, spike
+frontend: changed on both sides: README.md
+shared-lib: changed on both sides: src/model.rs
+files changed on both sides are where a rebase could conflict; this goes by file names only
+`monolit snapshot` saves the uncommitted work now
+",
+            worktree.display()
+        )
     );
 }
 
@@ -2345,15 +2423,16 @@ py-client  src/py_client/models.py:1  monolit
 
     let status = monolit(&fixture.ws, &["status"]);
     assert!(
-        row(&status, "backend").ends_with("uncommitted changes, 1 guarded word in the diff"),
+        row(&status, "backend")
+            .ends_with("uncommitted changes, never snapshotted, 1 guarded word in the diff"),
         "{status}"
     );
     assert!(
-        row(&status, "frontend").ends_with("  1 guarded word in the diff"),
+        row(&status, "frontend").ends_with("  never snapshotted, 1 guarded word in the diff"),
         "{status}"
     );
     assert!(
-        row(&status, "shared-lib").ends_with("  uncommitted changes"),
+        row(&status, "shared-lib").ends_with("  uncommitted changes, never snapshotted"),
         "{status}"
     );
     assert!(

@@ -49,7 +49,7 @@ existing top-level git repo is kept; otherwise one is created. Inside a clone,
 | `init` | Create `monolit.toml` here, adopting clones already present. |
 | `add <url> [--name N] [--branch B]` | Register a repo. |
 | `sync [repo...] [--rebase] [--no-map] [--commit]` | Clone or fetch every repo, or only those named, fast-forward what is safe, write the lock, refresh the map. |
-| `status` | Each repo's branch, distance from upstream and uncommitted changes. No fetch. |
+| `status [--verbose]` | Each repo's branch, distance from upstream and what needs attention. No fetch. |
 | `snapshot` | Save every repo's uncommitted and untracked work under `.monolit/snapshots/`. |
 | `snapshot list [repo]` / `show <repo> <id>` / `restore <repo> <id>` | List snapshots, print one's patch, or put one back into a clean checkout. |
 | `unit start <name>` / `done` | Open and close a named piece of work; closing records the files it touched and a patch per repo. |
@@ -101,6 +101,27 @@ never held in a turn it cannot finish. Passing states are cached, so a turn
 that changed nothing costs no test time.
 
 All of these run the `monolit` binary that installed them; reinstall if it moves.
+
+## Status
+
+`monolit status` prints one line per repo and writes nothing. Beside the
+branch and the distance from upstream, a repo's line says, only when true:
+
+| It says | Meaning |
+|---|---|
+| `uncommitted changes` | Tracked files differ from `HEAD`. |
+| `N files changed on both sides` | The checkout is behind, and these files changed both upstream and locally (committed or not) since the two parted. |
+| `never snapshotted`, `last snapshot 3 hours ago` | There is uncommitted work, and no snapshot from the last hour holds it. |
+| `N extra worktrees` | Worktrees besides the clone itself. |
+| `N extra local branches` | Local branches other than the tracked one and the one checked out. |
+| `N guarded words in the diff` | See the leak guard below. |
+
+`monolit status --verbose` names the files, worktrees and branches.
+
+"Changed on both sides" is a forecast of where a rebase or merge could
+conflict, made from file names alone: two edits to different parts of one file
+are counted, and nothing is merged to find out, because a trial merge would
+write into the clone.
 
 ## Snapshots of uncommitted work
 

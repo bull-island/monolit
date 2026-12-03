@@ -1,0 +1,272 @@
+//! `monolit status`: where every clone stands, without fetching and without
+//! writing anything.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use anyhow::Result;
+
+use crate::git::{self, git};
+use crate::guard;
+use crate::links;
+use crate::manifest::Workspace;
+use crate::snapshot;
+use crate::sync::print_table;
+use crate::unit;
+
+/// A snapshot this old no longer covers work that is still going on.
+pub const STALE_SNAPSHOT_SECONDS: u64 = 3_600;
+
+/// What `status` knows about one cloned repo.
+pub struct RepoStatus {
+    pub name: String,
+    /// The checked-out branch, or `None` on a detached HEAD.
+    pub branch: Option<String>,
+    pub upstream: String,
+    pub ahead: u32,
+    pub behind: u32,
+    /// Tracked files have uncommitted changes.
+    pub dirty: bool,
+    /// Seconds since the latest snapshot, when there is uncommitted or untracked
+    /// work for one to hold; `Some(None)` if that work was never snapshotted.
+    pub snapshot_age: Option<Option<u64>>,
+    /// Paths of worktrees other than the clone itself.
+    pub worktrees: Vec<String>,
+    /// Local branches other than the tracked one and the checked-out one.
+    pub branches: Vec<String>,
+    /// Files changed both upstream and locally since the two parted: where a
+    /// rebase or merge could conflict. A forecast from file names alone.
+    pub both_sides: Vec<String>,
+    /// Guarded words in the lines the repo would gain.
+    pub guarded: usize,
+}
+
+impl RepoStatus {
+    /// The snapshot is missing or old enough to say so.
+    pub fn snapshot_is_stale(&self) -> bool {
+        matches!(self.snapshot_age, Some(age) if age.is_none_or(|age| age > STALE_SNAPSHOT_SECONDS))
+    }
+
+    /// What sets the checkout apart, as the parts of one table cell.
+    fn parts(&self) -> Vec<String> {
+        let upstream = &self.upstream;
+        let mut parts = Vec::new();
+        if self.ahead > 0 {
+            parts.push(format!("{} ahead of {upstream}", self.ahead));
+        }
+        if self.behind > 0 {
+            parts.push(format!("{} behind {upstream}", self.behind));
+        }
+        if self.dirty {
+            parts.push("uncommitted changes".to_string());
+        }
+        if !self.both_sides.is_empty() {
+            parts.push(format!(
+                "{} changed on both sides",
+                counted(self.both_sides.len(), "file")
+            ));
+        }
+        if self.snapshot_is_stale() {
+            parts.push(match self.snapshot_age.flatten() {
+                Some(age) => format!("last snapshot {} ago", snapshot::age(age)),
+                None => "never snapshotted".to_string(),
+            });
+        }
+        if !self.worktrees.is_empty() {
+            parts.push(counted(self.worktrees.len(), "extra worktree"));
+        }
+        if !self.branches.is_empty() {
+            parts.push(format!(
+                "{} extra local branch{}",
+                self.branches.len(),
+                if self.branches.len() == 1 { "" } else { "es" }
+            ));
+        }
+        if self.guarded > 0 {
+            parts.push(format!("{} in the diff", guard::counted(self.guarded)));
+        }
+        parts
+    }
+}
+
+fn counted(count: usize, noun: &str) -> String {
+    format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
+}
+
+/// Every repo in the manifest: its status, or `None` if it is not cloned.
+pub fn inspect(ws: &Workspace) -> Result<Vec<(String, Option<RepoStatus>)>> {
+    let lock = ws.lock()?;
+    let now = snapshot::now();
+    let mut repos = Vec::new();
+    for name in ws.manifest.repos.keys() {
+        let dir = ws.root.join(name);
+        if !git::is_repo(&dir) {
+            repos.push((name.clone(), None));
+            continue;
+        }
+        let tracked = ws.tracked_branch(&lock, name)?;
+        let upstream = format!("origin/{tracked}");
+        let branch = git::current_branch(&dir);
+        let (ahead, behind) = git::ahead_behind(&dir, &upstream)?;
+        let pending = git(&dir, &["status", "--porcelain", "--untracked-files=all"])?;
+        let has_work = !pending.is_empty();
+        let snapshot_age = has_work.then(|| {
+            let latest = snapshot::latest(ws, name)?;
+            Some(now.saturating_sub(snapshot::epoch_of(&latest.id)?))
+        });
+        let both_sides = if behind > 0 {
+            both_sides(&dir, &upstream)?
+        } else {
+            Vec::new()
+        };
+        repos.push((
+            name.clone(),
+            Some(RepoStatus {
+                name: name.clone(),
+                upstream: upstream.clone(),
+                ahead,
+                behind,
+                dirty: git::is_dirty(&dir)?,
+                snapshot_age,
+                worktrees: extra_worktrees(&dir)?,
+                branches: extra_branches(&dir, &tracked, branch.as_deref())?,
+                both_sides,
+                guarded: guard::count(ws, name, &upstream)?,
+                branch,
+            }),
+        ));
+    }
+    Ok(repos)
+}
+
+/// The worktrees git lists after the first, which is the clone itself.
+fn extra_worktrees(dir: &Path) -> Result<Vec<String>> {
+    let listing = git(dir, &["worktree", "list", "--porcelain"])?;
+    Ok(listing
+        .lines()
+        .filter_map(|line| line.strip_prefix("worktree "))
+        .skip(1)
+        .map(str::to_string)
+        .collect())
+}
+
+fn extra_branches(dir: &Path, tracked: &str, current: Option<&str>) -> Result<Vec<String>> {
+    let branches = git(
+        dir,
+        &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+    )?;
+    Ok(branches
+        .lines()
+        .filter(|branch| *branch != tracked && Some(*branch) != current)
+        .map(str::to_string)
+        .collect())
+}
+
+/// Files that upstream changed since the checkout parted from it, and that
+/// the checkout changed too, committed or not.
+fn both_sides(dir: &Path, upstream: &str) -> Result<Vec<String>> {
+    let names = |args: &[&str]| -> Result<BTreeSet<String>> {
+        Ok(git(dir, args)?
+            .split('\0')
+            .filter(|path| !path.is_empty())
+            .map(str::to_string)
+            .collect())
+    };
+    let theirs = names(&[
+        "diff",
+        "--name-only",
+        "--no-renames",
+        "-z",
+        &format!("HEAD...{upstream}"),
+        "--",
+    ])?;
+    if theirs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut ours = names(&[
+        "diff",
+        "--name-only",
+        "--no-renames",
+        "-z",
+        &format!("{upstream}...HEAD"),
+        "--",
+    ])?;
+    ours.extend(git::changed_since(dir, "HEAD")?);
+    Ok(theirs.intersection(&ours).cloned().collect())
+}
+
+/// Print each repo's branch and state as of the last fetch, one line per repo.
+/// `verbose` then names what the table only counts.
+pub fn status(ws: &Workspace, verbose: bool) -> Result<()> {
+    let repos = inspect(ws)?;
+    let mut rows = Vec::new();
+    for (name, status) in &repos {
+        rows.push(match status {
+            None => [
+                name.clone(),
+                "-".to_string(),
+                format!("not cloned; run `monolit sync {name}`"),
+            ],
+            Some(status) => {
+                let parts = status.parts();
+                let state = if parts.is_empty() {
+                    format!("clean, level with {}", status.upstream)
+                } else {
+                    parts.join(", ")
+                };
+                let branch = status.branch.clone();
+                [
+                    name.clone(),
+                    branch.unwrap_or_else(|| "detached HEAD".to_string()),
+                    state,
+                ]
+            }
+        });
+    }
+    print_table(["repo", "branch", "state (as of last sync)"], &rows);
+
+    let cloned: Vec<&RepoStatus> = repos
+        .iter()
+        .filter_map(|(_, status)| status.as_ref())
+        .collect();
+    let mut details = Vec::new();
+    for status in &cloned {
+        for (what, names) in [
+            ("changed on both sides", &status.both_sides),
+            ("extra worktrees", &status.worktrees),
+            ("extra local branches", &status.branches),
+        ] {
+            if !names.is_empty() {
+                details.push(format!("{}: {what}: {}", status.name, names.join(", ")));
+            }
+        }
+    }
+    if verbose {
+        for detail in &details {
+            println!("{detail}");
+        }
+    } else if !details.is_empty() {
+        println!(
+            "`monolit status --verbose` names the files, worktrees and branches counted above"
+        );
+    }
+    if cloned.iter().any(|status| !status.both_sides.is_empty()) {
+        println!(
+            "files changed on both sides are where a rebase could conflict; \
+             this goes by file names only"
+        );
+    }
+    if cloned.iter().any(|status| status.snapshot_is_stale()) {
+        println!("`monolit snapshot` saves the uncommitted work now");
+    }
+    if let Some(line) = unit::status_line(ws)? {
+        println!("{line}");
+    }
+    if links::is_linked(ws) {
+        println!("local linking is on: Rust consumers build against the sibling clones");
+    }
+    if cloned.iter().any(|status| status.guarded > 0) {
+        println!("`monolit guard` lists the guarded words, by file and line");
+    }
+    Ok(())
+}

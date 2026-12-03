@@ -17,6 +17,7 @@ mod map;
 mod refs;
 mod schedule;
 mod snapshot;
+mod status;
 mod suggest;
 mod symbols;
 mod sync;
@@ -72,8 +73,12 @@ enum Command {
         #[arg(long)]
         commit: bool,
     },
-    /// Show each repo's branch and distance from upstream, without fetching
-    Status,
+    /// Show each repo's branch, distance from upstream and what needs attention, without fetching
+    Status {
+        /// Name the files changed on both sides, the extra worktrees and the extra branches
+        #[arg(long)]
+        verbose: bool,
+    },
     /// List the guarded words (by default this tool's own name) in the lines a repo would gain
     Guard,
     /// Save every repo's uncommitted and untracked work under .monolit/snapshots/
@@ -360,7 +365,7 @@ fn run(command: Command) -> Result<ExitCode> {
                 UnitCommand::Log => unit::log(&ws)?,
             }
         }
-        Command::Status => sync::status(&Workspace::discover()?)?,
+        Command::Status { verbose } => status::status(&Workspace::discover()?, verbose)?,
         Command::Guard if !guard::guard(&Workspace::discover()?)? => {
             return Ok(ExitCode::FAILURE);
         }
