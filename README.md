@@ -123,6 +123,27 @@ conflict, made from file names alone: two edits to different parts of one file
 are counted, and nothing is merged to find out, because a trial merge would
 write into the clone.
 
+## IDE git roots
+
+IntelliJ shows a clone's git state only when `.idea/vcs.xml` lists its
+directory as a git root; a clone that is not listed looks like a folder of
+ignored files. To have monolit keep that list in step:
+
+```toml
+[ide]
+intellij = true
+```
+
+- After `add` and `sync`, every clone has a mapping in `.idea/vcs.xml`.
+  Missing ones are added after those already there, in the file's own
+  indentation.
+- The file stays yours. Mappings monolit did not add (a worktree you mapped by
+  hand, say) are never removed or reordered. The ones it added are recorded in
+  `monolit.lock`, and only those are removed when a repo leaves the workspace.
+- Nothing happens unless the top level has an `.idea/` directory.
+- With the option off, `status` says `not a git root in the IDE` for a clone
+  with no mapping, and `init` asks (at a terminal) or points it out.
+
 ## Snapshots of uncommitted work
 
 Work that is not committed exists in one place. `monolit snapshot` copies it

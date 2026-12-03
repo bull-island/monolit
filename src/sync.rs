@@ -6,6 +6,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 
 use crate::git::{self, git, git_ok};
+use crate::ide;
 use crate::manifest::{self, LockEntry, RepoSpec, Workspace};
 
 /// How many repos are cloned or fetched at the same time.
@@ -77,8 +78,12 @@ pub fn sync(ws: &Workspace, rebase: bool, only: &[String]) -> Result<bool> {
             lock.repos.insert(name.clone(), entry);
         }
     }
+    let ide_change = ide::sync_roots(ws, &mut lock)?;
     ws.write_lock(&lock)?;
     print_table(["repo", "upstream", "result"], &rows);
+    if let Some(change) = ide_change {
+        println!("{change}");
+    }
     Ok(all_ok)
 }
 

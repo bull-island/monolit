@@ -8,6 +8,7 @@ use anyhow::Result;
 
 use crate::git::{self, git};
 use crate::guard;
+use crate::ide;
 use crate::links;
 use crate::manifest::Workspace;
 use crate::snapshot;
@@ -39,6 +40,9 @@ pub struct RepoStatus {
     pub both_sides: Vec<String>,
     /// Guarded words in the lines the repo would gain.
     pub guarded: usize,
+    /// The IDE project at the top level does not list the clone as a git root,
+    /// and monolit has not been asked to keep that list.
+    pub not_an_ide_root: bool,
 }
 
 impl RepoStatus {
@@ -85,6 +89,9 @@ impl RepoStatus {
         if self.guarded > 0 {
             parts.push(format!("{} in the diff", guard::counted(self.guarded)));
         }
+        if self.not_an_ide_root {
+            parts.push("not a git root in the IDE".to_string());
+        }
         parts
     }
 }
@@ -97,6 +104,11 @@ fn counted(count: usize, noun: &str) -> String {
 pub fn inspect(ws: &Workspace) -> Result<Vec<(String, Option<RepoStatus>)>> {
     let lock = ws.lock()?;
     let now = snapshot::now();
+    let outside_ide = if ws.manifest.ide.intellij {
+        BTreeSet::new()
+    } else {
+        ide::unmapped(ws)
+    };
     let mut repos = Vec::new();
     for name in ws.manifest.repos.keys() {
         let dir = ws.root.join(name);
@@ -132,6 +144,7 @@ pub fn inspect(ws: &Workspace) -> Result<Vec<(String, Option<RepoStatus>)>> {
                 branches: extra_branches(&dir, &tracked, branch.as_deref())?,
                 both_sides,
                 guarded: guard::count(ws, name, &upstream)?,
+                not_an_ide_root: outside_ide.contains(name),
                 branch,
             }),
         ));
@@ -267,6 +280,11 @@ pub fn status(ws: &Workspace, verbose: bool) -> Result<()> {
     }
     if cloned.iter().any(|status| status.guarded > 0) {
         println!("`monolit guard` lists the guarded words, by file and line");
+    }
+    if cloned.iter().any(|status| status.not_an_ide_root) {
+        println!(
+            "with `[ide]` and `intellij = true` in monolit.toml, `monolit sync` keeps the IDE's git roots in step"
+        );
     }
     Ok(())
 }

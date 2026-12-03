@@ -11,6 +11,7 @@ mod forge;
 mod git;
 mod guard;
 mod hook;
+mod ide;
 mod links;
 mod manifest;
 mod map;
@@ -279,16 +280,27 @@ fn main() -> ExitCode {
 fn run(command: Command) -> Result<ExitCode> {
     match command {
         Command::Init => {
-            let adopted = manifest::init(&std::env::current_dir()?)?;
+            let root = std::env::current_dir()?;
+            let adopted = manifest::init(&root)?;
             println!("created {}", manifest::MANIFEST);
             for name in &adopted {
                 println!("adopted existing clone {name}/");
+            }
+            if ide::has_project(&root) {
+                offer_ide_roots(&root)?;
             }
             println!("next: `monolit add <git-url>` for each further repo, then `monolit sync`");
         }
         Command::Add { url, name, branch } => {
             let name = Workspace::discover()?.add(&url, name.as_deref(), branch.as_deref())?;
             println!("added {name}; run `monolit sync {name}` to clone it");
+            // A clone of that name may already be there, waiting to be a git root.
+            let ws = Workspace::discover()?;
+            let mut lock = ws.lock()?;
+            if let Some(change) = ide::sync_roots(&ws, &mut lock)? {
+                ws.write_lock(&lock)?;
+                println!("{change}");
+            }
         }
         Command::Sync {
             repos,
@@ -409,6 +421,33 @@ fn run(command: Command) -> Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// `init` found an IntelliJ project at the top level. Its list of git roots is
+/// the owner's file, so keeping it in step is offered, not assumed: asked at a
+/// terminal, and otherwise only pointed out.
+fn offer_ide_roots(root: &std::path::Path) -> Result<()> {
+    use std::io::{IsTerminal, Write};
+    let stdin = std::io::stdin();
+    if stdin.is_terminal() && std::io::stdout().is_terminal() {
+        print!(
+            "found an IntelliJ project here; keep its git roots in step with the clones? [y/N] "
+        );
+        std::io::stdout().flush()?;
+        let mut answer = String::new();
+        stdin.read_line(&mut answer)?;
+        if matches!(answer.trim(), "y" | "Y" | "yes") {
+            manifest::enable_intellij(root)?;
+            println!("added `[ide] intellij = true` to {}", manifest::MANIFEST);
+        }
+    } else {
+        println!(
+            "found an IntelliJ project here; to keep its git roots in step with the clones, \
+             add `[ide]` with `intellij = true` to {}",
+            manifest::MANIFEST
+        );
+    }
+    Ok(())
 }
 
 /// Snapshots that must outlive the usual retention: those an open unit starts from.

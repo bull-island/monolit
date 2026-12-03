@@ -632,6 +632,106 @@ files changed on both sides are where a rebase could conflict; this goes by file
     );
 }
 
+// ---- IDE git roots ----
+
+#[test]
+fn intellij_git_roots_follow_the_clones_once_asked_for() {
+    let fixture = Fixture::synced();
+    // The owner's file, in the owner's formatting, with a root monolit knows nothing about.
+    let own = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<project version=\"4\">\n\t<component name=\"VcsDirectoryMappings\">\n\t\t<mapping directory=\"$PROJECT_DIR$/backend\" vcs=\"Git\" />\n\t\t<mapping directory=\"$PROJECT_DIR$/../worktrees/backend-spike\" vcs=\"Git\" />\n\t</component>\n</project>\n";
+    fs::create_dir(fixture.ws.join(".idea")).unwrap();
+    fs::write(fixture.ws.join(".idea/vcs.xml"), own).unwrap();
+
+    // Not asked for: status points out the clones the IDE treats as plain folders.
+    let status = monolit(&fixture.ws, &["status"]);
+    assert!(
+        row(&status, "backend").ends_with("clean, level with origin/main"),
+        "{status}"
+    );
+    assert!(
+        row(&status, "frontend").ends_with("  not a git root in the IDE"),
+        "{status}"
+    );
+    assert!(
+        status.ends_with("with `[ide]` and `intellij = true` in monolit.toml, `monolit sync` keeps the IDE's git roots in step\n"),
+        "{status}"
+    );
+    monolit(&fixture.ws, &["sync"]);
+    assert_eq!(fixture.read(".idea/vcs.xml"), own);
+
+    append(
+        &fixture.ws.join("monolit.toml"),
+        "\n[ide]\nintellij = true\n",
+    );
+    let output = monolit(&fixture.ws, &["sync", "--no-map"]);
+    assert!(
+        output.ends_with(
+            "ide: added git roots for frontend, py-client, shared-lib in .idea/vcs.xml\n"
+        ),
+        "{output}"
+    );
+    let line =
+        |repo: &str| format!("\t\t<mapping directory=\"$PROJECT_DIR$/{repo}\" vcs=\"Git\" />\n");
+    let added = format!(
+        "{}{}{}",
+        line("frontend"),
+        line("py-client"),
+        line("shared-lib")
+    );
+    let with_all = own.replace("\t</component>", &format!("{added}\t</component>"));
+    assert_eq!(fixture.read(".idea/vcs.xml"), with_all);
+    assert!(
+        fixture
+            .read("monolit.lock")
+            .contains("[ide]\nintellij_roots = [\"frontend\", \"py-client\", \"shared-lib\"]\n"),
+        "{}",
+        fixture.read("monolit.lock")
+    );
+    assert!(!monolit(&fixture.ws, &["status"]).contains("IDE"));
+
+    // Nothing to do, nothing said, nothing rewritten.
+    let output = monolit(&fixture.ws, &["sync", "--no-map"]);
+    assert!(!output.contains("ide:"), "{output}");
+    assert_eq!(fixture.read(".idea/vcs.xml"), with_all);
+
+    // A repo that leaves the workspace loses the root monolit gave it. The roots
+    // the owner wrote stay, backend's included, whatever happens to the manifest.
+    let manifest = fixture.read("monolit.toml");
+    let entry = |repo: &str| format!("\n[repos.{repo}]\nurl = \"{}\"\n", fixture.url(repo));
+    let without = manifest
+        .replace(&entry("py-client"), "")
+        .replace(&entry("backend"), "");
+    assert_ne!(without, manifest);
+    fs::write(fixture.ws.join("monolit.toml"), without).unwrap();
+    let output = monolit(&fixture.ws, &["sync", "--no-map"]);
+    assert!(
+        output.ends_with("ide: removed its git roots for py-client in .idea/vcs.xml\n"),
+        "{output}"
+    );
+    assert_eq!(
+        fixture.read(".idea/vcs.xml"),
+        with_all.replace(&line("py-client"), "")
+    );
+}
+
+#[test]
+fn init_points_out_an_intellij_project_without_touching_it() {
+    let fixture = Fixture::new();
+    fs::create_dir(fixture.ws.join(".idea")).unwrap();
+    fs::write(
+        fixture.ws.join(".idea/vcs.xml"),
+        "<project version=\"4\" />\n",
+    )
+    .unwrap();
+    let output = monolit(&fixture.ws, &["init"]);
+    assert!(
+        output.contains("found an IntelliJ project here; to keep its git roots in step with the clones, add `[ide]` with `intellij = true` to monolit.toml\n"),
+        "{output}"
+    );
+    assert!(!fixture.read("monolit.toml").contains("[ide]"));
+    assert_eq!(fixture.read(".idea/vcs.xml"), "<project version=\"4\" />\n");
+}
+
 // ---- schedule ----
 
 #[test]

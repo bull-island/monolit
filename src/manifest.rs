@@ -37,6 +37,17 @@ pub struct Manifest {
     pub guard: GuardSpec,
     #[serde(default)]
     pub snapshots: SnapshotSpec,
+    #[serde(default)]
+    pub ide: IdeSpec,
+}
+
+/// IDE project files at the top level that monolit keeps in step with the clones.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IdeSpec {
+    /// Give every clone a git mapping in `.idea/vcs.xml`.
+    #[serde(default)]
+    pub intellij: bool,
 }
 
 /// How long snapshots of uncommitted work are kept, and what goes into them.
@@ -188,6 +199,22 @@ pub struct RepoSpec {
 pub struct Lock {
     #[serde(default)]
     pub repos: BTreeMap<String, LockEntry>,
+    #[serde(default, skip_serializing_if = "IdeLock::is_empty")]
+    pub ide: IdeLock,
+}
+
+/// What monolit added to IDE project files, so it only ever removes its own.
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct IdeLock {
+    /// Repos whose git mapping in `.idea/vcs.xml` monolit wrote.
+    #[serde(default)]
+    pub intellij_roots: Vec<String>,
+}
+
+impl IdeLock {
+    fn is_empty(&self) -> bool {
+        self.intellij_roots.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -277,6 +304,18 @@ impl Workspace {
         ignore_clones(&self.root, std::slice::from_ref(&name))?;
         Ok(name)
     }
+}
+
+/// Turn on keeping IntelliJ's git roots in step, by adding the section as text.
+pub fn enable_intellij(root: &Path) -> Result<()> {
+    let path = root.join(MANIFEST);
+    let mut text =
+        fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str("\n[ide]\nintellij = true\n");
+    fs::write(&path, text).with_context(|| format!("cannot write {}", path.display()))
 }
 
 /// Create a workspace in `root`, adopting clones already present. Returns the adopted names.
