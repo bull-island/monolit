@@ -50,9 +50,11 @@ existing top-level git repo is kept; otherwise one is created. Inside a clone,
 | `add <url> [--name N] [--branch B]` | Register a repo. |
 | `sync [repo...] [--rebase] [--no-map] [--commit]` | Clone or fetch every repo, or only those named, fast-forward what is safe, write the lock, refresh the map. |
 | `status` | Each repo's branch, distance from upstream and uncommitted changes. No fetch. |
+| `snapshot` | Save every repo's uncommitted and untracked work under `.monolit/snapshots/`. |
+| `snapshot list [repo]` / `show <repo> <id>` / `restore <repo> <id>` | List snapshots, print one's patch, or put one back into a clean checkout. |
 | `guard` | The guarded words (by default `monolit`) in the lines a repo would gain. Fails if there are any. |
-| `schedule install [--every MIN]` / `status` / `remove` | Sync on a timer in the background (macOS). |
-| `hook install [--test] [--guard]` / `remove` | Sync when a Claude Code session starts; with `--test`, test after every turn; with `--guard`, run `guard` after every turn. |
+| `schedule install [--every MIN]` / `status` / `remove` | Snapshot and sync on a timer in the background (macOS). |
+| `hook install [--test] [--guard]` / `remove` | Snapshot and sync when a Claude Code session starts; with `--test`, test after every turn; with `--guard`, run `guard` after every turn. |
 | `map` | Regenerate the code map from the lock. |
 | `find <name>` | File, line and signature of matching definitions, across all repos, including local branches and uncommitted work. |
 | `refs <name>` | Every use of a name across all repos, counted per repo. Whole-word text search of the working trees. |
@@ -81,12 +83,13 @@ existing top-level git repo is kept; otherwise one is created. Inside a clone,
   the map lives inside `CLAUDE.md`, so that whole file is committed.
 
 **On a timer.** `monolit schedule install [--every 15]` installs a launchd
-agent (default: every 60 minutes) that runs the plain safe sync and logs to
-`.monolit/sync.log`. It fails rather than wait on a credential prompt, so a
+agent (default: every 60 minutes) that snapshots uncommitted work (below), then
+runs the plain safe sync, and logs to `.monolit/sync.log`. It fails rather than wait on a credential prompt, so a
 repo needing one shows as `FAILED` in the log. macOS only.
 
 **On session start.** `monolit hook install` adds an async `SessionStart` hook
-to `.claude/settings.json`, leaving other settings alone. Same sync, same log.
+to `.claude/settings.json`, leaving other settings alone. Same snapshot, same
+sync, same log.
 
 **After every Claude turn.** `monolit hook install --test` also adds a `Stop`
 hook that runs `monolit test --quiet` when Claude finishes a turn. A new failure
@@ -96,6 +99,46 @@ never held in a turn it cannot finish. Passing states are cached, so a turn
 that changed nothing costs no test time.
 
 All of these run the `monolit` binary that installed them; reinstall if it moves.
+
+## Snapshots of uncommitted work
+
+Work that is not committed exists in one place. `monolit snapshot` copies it
+out of every repo that has any, into `.monolit/snapshots/<repo>/<UTC time>/`:
+
+- `base`: the commit and branch the work sits on;
+- `tracked.patch`: `git diff --binary HEAD`, staged and unstaged together;
+- `untracked.tar`: the untracked files that are not git-ignored.
+
+```sh
+monolit snapshot                          # every repo with uncommitted work
+monolit snapshot list [repo]              # time, base commit and size
+monolit snapshot show backend latest      # the patch, on stdout
+monolit snapshot restore backend latest   # or a timestamp from the list
+```
+
+- **Automatic.** The timer (`schedule install`) and the session-start hook
+  (`hook install`) both take a snapshot before they sync. A tree identical to
+  its latest snapshot is not saved again.
+- **Nothing is written into a clone.** No stash, no ref, no object: the copy
+  is made by reading. A snapshot holds work as it was in the working tree, so a
+  file that was staged comes back unstaged.
+- **Restore is cautious.** It restores only into a clean working tree whose
+  `HEAD` is the commit the snapshot was taken at. Otherwise it changes nothing
+  and prints the `git apply` and `tar` commands to do it by hand. It never
+  resets, checks out or stashes.
+- **Kept** in full for 24 hours, then the last of each day for 7 days. A
+  repo's latest snapshot is never dropped, however old.
+- **Large files.** An untracked file over 20 MB is named in the snapshot's
+  `left-out` file and not copied.
+- **Never committed.** `.monolit/` is git-ignored at the top level, and the
+  snapshot directory ignores itself as well.
+
+```toml
+[snapshots]
+keep_all_hours = 24
+keep_days = 7
+max_file_mb = 20
+```
 
 ## Keeping the workspace out of the repos
 

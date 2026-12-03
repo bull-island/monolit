@@ -29,7 +29,7 @@ const GUARD_MARKER: &str = "hook guard";
 const EVENTS: [&str; 2] = ["SessionStart", "Stop"];
 
 /// Quote for `sh`.
-fn quote(text: &str) -> String {
+pub fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
@@ -185,7 +185,9 @@ pub fn install(ws: &Workspace, options: &Install) -> Result<()> {
     write_settings(&path, &settings)?;
 
     println!("installed a session-start sync in {}", path.display());
-    println!("each new or resumed session runs `monolit sync` in the background");
+    println!(
+        "each new or resumed session snapshots uncommitted work, then runs `monolit sync`, in the background"
+    );
     if test {
         println!(
             "each time Claude finishes a turn, `monolit test` runs and failures go back to it"
@@ -193,7 +195,7 @@ pub fn install(ws: &Workspace, options: &Install) -> Result<()> {
     }
     if guard {
         println!(
-            "each time Claude finishes a turn, `monolit guard` runs and new guarded words go back to it"
+            "each time Claude finishes a turn, `monolit guard` runs; the turn cannot finish while a guarded word is there"
         );
     }
     println!("log: {}", ws.root.join(LOG).display());

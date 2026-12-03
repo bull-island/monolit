@@ -16,11 +16,13 @@ mod manifest;
 mod map;
 mod refs;
 mod schedule;
+mod snapshot;
 mod suggest;
 mod symbols;
 mod sync;
 mod testing;
 
+use std::collections::BTreeSet;
 use std::process::ExitCode;
 
 use anyhow::Result;
@@ -73,7 +75,12 @@ enum Command {
     Status,
     /// List the guarded words (by default this tool's own name) in the lines a repo would gain
     Guard,
-    /// Run `sync` on a timer in the background, so clones do not go stale
+    /// Save every repo's uncommitted and untracked work under .monolit/snapshots/
+    Snapshot {
+        #[command(subcommand)]
+        command: Option<SnapshotCommand>,
+    },
+    /// Snapshot and `sync` on a timer in the background, so work is saved and clones do not go stale
     Schedule {
         #[command(subcommand)]
         command: ScheduleCommand,
@@ -132,6 +139,27 @@ enum Command {
 }
 
 #[derive(Subcommand)]
+enum SnapshotCommand {
+    /// Show every snapshot's time, base commit and size
+    List {
+        /// Only this repo's snapshots
+        repo: Option<String>,
+    },
+    /// Print a snapshot's patch
+    Show {
+        repo: String,
+        /// The snapshot's timestamp, or `latest`
+        snapshot: String,
+    },
+    /// Put a snapshot's work back into a clean checkout of the commit it was taken at
+    Restore {
+        repo: String,
+        /// The snapshot's timestamp, or `latest`
+        snapshot: String,
+    },
+}
+
+#[derive(Subcommand)]
 enum ScheduleCommand {
     /// Install the recurring sync for this workspace, replacing any earlier one
     Install {
@@ -155,13 +183,13 @@ enum HookCommand {
         /// Also run `monolit test` whenever Claude finishes a turn, and hand failures back to it
         #[arg(long)]
         test: bool,
-        /// Also run `monolit guard` whenever Claude finishes a turn, and hand new hits back to it
+        /// Also run `monolit guard` whenever Claude finishes a turn, and fail the turn on any hit
         #[arg(long)]
         guard: bool,
     },
     /// Remove only the entries monolit added
     Remove,
-    /// What the after-turn guard runs: block the stop once for each new guarded word
+    /// What the after-turn guard runs: block the stop while a guarded word is in a diff
     #[command(hide = true)]
     Guard,
     /// What the after-turn hook runs: test quietly, and block the stop on a new failure
@@ -271,8 +299,35 @@ fn run(command: Command) -> Result<ExitCode> {
                 ScheduleCommand::Status => schedule::status(&ws)?,
                 ScheduleCommand::Run => {
                     schedule::begin_run(&ws)?;
-                    return run_sync(&ws, false, false, &[]);
+                    // First, so the work is saved before a sync can move anything under it.
+                    let saved =
+                        snapshot::scheduled(&ws, &kept_snapshots(&ws)).unwrap_or_else(|error| {
+                            println!("snapshot: FAILED: {error:#}");
+                            false
+                        });
+                    let code = run_sync(&ws, false, false, &[])?;
+                    return Ok(if saved { code } else { ExitCode::FAILURE });
                 }
+            }
+        }
+        Command::Snapshot { command } => {
+            let ws = Workspace::discover()?;
+            let done = match command {
+                None => snapshot::snapshot(&ws, &kept_snapshots(&ws))?,
+                Some(SnapshotCommand::List { repo }) => {
+                    snapshot::list(&ws, repo.as_deref())?;
+                    true
+                }
+                Some(SnapshotCommand::Show { repo, snapshot }) => {
+                    snapshot::show(&ws, &repo, &snapshot)?;
+                    true
+                }
+                Some(SnapshotCommand::Restore { repo, snapshot }) => {
+                    snapshot::restore(&ws, &repo, &snapshot)?
+                }
+            };
+            if !done {
+                return Ok(ExitCode::FAILURE);
             }
         }
         Command::Status => sync::status(&Workspace::discover()?)?,
@@ -319,6 +374,11 @@ fn run(command: Command) -> Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Snapshots that must outlive the usual retention.
+fn kept_snapshots(_ws: &Workspace) -> BTreeSet<(String, String)> {
+    BTreeSet::new()
 }
 
 fn run_sync(ws: &Workspace, rebase: bool, no_map: bool, only: &[String]) -> Result<ExitCode> {

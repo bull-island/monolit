@@ -198,6 +198,10 @@ pub fn install(ws: &Workspace, minutes: u32) -> Result<()> {
     }
 
     println!("scheduled `monolit sync` every {minutes} minute(s), starting now");
+    println!(
+        "each run first snapshots uncommitted work into {}/",
+        crate::snapshot::DIR
+    );
     println!("job: {}", path.display());
     println!("log: {}", ws.root.join(LOG).display());
     println!("runs {}", exe.display());
@@ -246,7 +250,7 @@ pub fn status(ws: &Workspace) -> Result<()> {
     Ok(())
 }
 
-/// What the job runs before syncing: keep the log bounded and mark the run.
+/// What the job runs before snapshotting and syncing: keep the log bounded and mark the run.
 /// launchd appends this process's output to the log.
 pub fn begin_run(ws: &Workspace) -> Result<()> {
     let log = ws.root.join(LOG);

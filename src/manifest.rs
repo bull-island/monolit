@@ -35,6 +35,30 @@ pub struct Manifest {
     pub map: MapSpec,
     #[serde(default)]
     pub guard: GuardSpec,
+    #[serde(default)]
+    pub snapshots: SnapshotSpec,
+}
+
+/// How long snapshots of uncommitted work are kept, and what goes into them.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct SnapshotSpec {
+    /// Every snapshot this recent is kept.
+    pub keep_all_hours: u64,
+    /// Past that, the last snapshot of each day is kept for this many days.
+    pub keep_days: u64,
+    /// An untracked file larger than this is named in the snapshot but not copied.
+    pub max_file_mb: u64,
+}
+
+impl Default for SnapshotSpec {
+    fn default() -> Self {
+        Self {
+            keep_all_hours: 24,
+            keep_days: 7,
+            max_file_mb: 20,
+        }
+    }
 }
 
 /// Words that must not appear in what a managed repo is about to gain.

@@ -1,5 +1,6 @@
 //! End-to-end tests: the real binary against the fixture repos from `fixtures/make.sh`.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -2432,6 +2433,270 @@ These lines would put a guarded word into a repo that colleagues share, who do n
 
     monolit(&fixture.ws, &["hook", "remove"]);
     assert_eq!(hook_settings(&fixture), json!({}));
+}
+
+// ---- snapshots ----
+
+/// Run monolit as if the time were `now`, in seconds since 1970.
+fn monolit_at(dir: &Path, now: u64, args: &[&str]) -> String {
+    let output = run(Command::new(env!("CARGO_BIN_EXE_monolit"))
+        .current_dir(dir)
+        .args(args)
+        .env("MONOLIT_NOW", now.to_string()));
+    stdout_of(output, &format!("monolit {args:?}"))
+}
+
+/// Every file under `dir` with its bytes, leaving out `.git` and build output.
+fn tree_of(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    fn walk(root: &Path, dir: &Path, files: &mut BTreeMap<String, Vec<u8>>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string();
+            if name == ".git" || name == "target" {
+                continue;
+            }
+            if path.is_dir() {
+                walk(root, &path, files);
+            } else {
+                files.insert(name, fs::read(&path).unwrap());
+            }
+        }
+    }
+    let mut files = BTreeMap::new();
+    walk(dir, dir, &mut files);
+    files
+}
+
+/// The snapshot ids a repo has, oldest first.
+fn snapshot_ids(fixture: &Fixture, repo: &str) -> Vec<String> {
+    let mut ids: Vec<String> = fs::read_dir(fixture.ws.join(".monolit/snapshots").join(repo))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    ids.sort();
+    ids
+}
+
+#[test]
+fn snapshot_and_restore_bring_uncommitted_work_back_byte_for_byte() {
+    let fixture = Fixture::synced();
+    assert_eq!(
+        monolit(&fixture.ws, &["snapshot"]),
+        "no repo has uncommitted or untracked work; nothing to snapshot\n"
+    );
+    assert_eq!(
+        monolit(&fixture.ws, &["snapshot", "list"]),
+        "no snapshots yet; `monolit snapshot` takes one of every repo with uncommitted work\n"
+    );
+
+    // An edit, a tracked file turned binary, a staged new file, a deletion, untracked
+    // files with awkward names, and build output that git ignores.
+    let backend = fixture.clone_dir("backend");
+    let head = git(&backend, &["rev-parse", "HEAD"]);
+    append(&backend.join("README.md"), "\nwork in progress\n");
+    fs::write(
+        backend.join("src/server.rs"),
+        [0u8, 159, 146, 150, 0, 255, 13, 10],
+    )
+    .unwrap();
+    fs::write(backend.join("staged.rs"), "// staged, never committed\n").unwrap();
+    git(&backend, &["add", "staged.rs"]);
+    fs::remove_file(backend.join("src/main.rs")).unwrap();
+    fs::create_dir(backend.join("notes")).unwrap();
+    fs::write(backend.join("notes/to do.txt"), "untracked\n").unwrap();
+    fs::write(backend.join("-odd @name.bin"), [0u8, 1, 2, 255]).unwrap();
+    fs::create_dir(backend.join("target")).unwrap();
+    fs::write(backend.join("target/built"), "ignored\n").unwrap();
+    let before = tree_of(&backend);
+    let index_before = fs::read(backend.join(".git/index")).unwrap();
+
+    let output = monolit(&fixture.ws, &["snapshot"]);
+    let ids = snapshot_ids(&fixture, "backend");
+    let [id] = ids.as_slice() else {
+        panic!("expected one snapshot, found {ids:?}");
+    };
+    assert_eq!(
+        output,
+        format!(
+            "\
+repo     snapshot          saved
+backend  {id}  4 changed, 2 untracked
+kept in .monolit/snapshots/; `monolit snapshot restore <repo> latest` brings one back, `monolit snapshot list` shows them all
+"
+        )
+    );
+    let dir = fixture.ws.join(".monolit/snapshots/backend").join(id);
+    let base = fs::read_to_string(dir.join("base")).unwrap();
+    assert!(
+        base.starts_with(&format!("commit {head}\nbranch main\ndigest ")),
+        "{base}"
+    );
+    assert_eq!(
+        fs::read(backend.join(".git/index")).unwrap(),
+        index_before,
+        "nothing in the clone is written to"
+    );
+    assert_eq!(git(&backend, &["stash", "list"]), "");
+
+    // An unchanged tree writes no second snapshot.
+    let output = monolit(&fixture.ws, &["snapshot"]);
+    assert!(
+        row(&output, "backend").ends_with(&format!("{id}  unchanged since then")),
+        "{output}"
+    );
+    assert_eq!(snapshot_ids(&fixture, "backend"), ids);
+
+    let listed = monolit(&fixture.ws, &["snapshot", "list", "backend"]);
+    assert!(
+        row(&listed, "backend").starts_with(&format!("backend  {id}  ")),
+        "{listed}"
+    );
+    assert!(
+        row(&listed, "backend").contains(&format!(" ago  {} on main  ", &head[..7])),
+        "{listed}"
+    );
+    assert!(
+        listed.starts_with("repo     snapshot          taken  "),
+        "{listed}"
+    );
+    let shown = monolit_output(&fixture.ws, &["snapshot", "show", "backend", "latest"]);
+    assert_eq!(shown.stdout, fs::read(dir.join("tracked.patch")).unwrap());
+    assert!(
+        String::from_utf8_lossy(&shown.stdout).contains("diff --git a/README.md b/README.md"),
+        "{shown:?}"
+    );
+
+    // Restoring refuses while the tree holds work, changes nothing, and says how to do it by hand.
+    let refused = monolit_output(&fixture.ws, &["snapshot", "restore", "backend", "latest"]);
+    assert!(!refused.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&refused.stdout),
+        format!(
+            "\
+not restored: backend has uncommitted or untracked work of its own (6 path(s)), which restoring could overwrite
+monolit restores only into a clean tree at the snapshot's own commit, and never
+resets, checks out or stashes to get one. To do it by hand:
+  git -C '{backend}' status                # what is in the way
+  git -C '{backend}' apply --whitespace=nowarn '{snapshot}/tracked.patch'
+  tar -xf '{snapshot}/untracked.tar' -C '{backend}'
+",
+            backend = backend.display(),
+            snapshot = dir.display()
+        )
+    );
+    assert_eq!(tree_of(&backend), before);
+
+    // Wreck the working tree, then bring it back.
+    git(&backend, &["reset", "--quiet", "--hard"]);
+    git(&backend, &["clean", "--quiet", "-fdx"]);
+    assert_ne!(tree_of(&backend), before);
+    assert_eq!(
+        monolit(&fixture.ws, &["snapshot", "restore", "backend", id]),
+        format!("restored backend to its snapshot {id}: 4 changed, 2 untracked\n")
+    );
+    assert_eq!(tree_of(&backend), before);
+    assert_eq!(
+        git(&backend, &["diff", "--cached", "--name-only"]),
+        "",
+        "nothing is staged"
+    );
+
+    // At another commit it refuses too, and names the commit the snapshot belongs to.
+    git(&backend, &["reset", "--quiet", "--hard"]);
+    git(&backend, &["clean", "--quiet", "-fdx"]);
+    commit(&backend, "NOTES.md", "moved on\n");
+    let refused = monolit_output(&fixture.ws, &["snapshot", "restore", "backend", "latest"]);
+    assert!(!refused.status.success());
+    let stdout = String::from_utf8_lossy(&refused.stdout);
+    let now_at = git(&backend, &["rev-parse", "--short=7", "HEAD"]);
+    assert!(
+        stdout.starts_with(&format!(
+            "not restored: backend is at {now_at}, and the snapshot was taken at {} on main\n",
+            &head[..7]
+        )),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("switch --detach {}", &head[..7])),
+        "{stdout}"
+    );
+
+    let missing = monolit_output(&fixture.ws, &["snapshot", "show", "frontend", "latest"]);
+    assert_eq!(
+        stderr_of(&missing),
+        "error: frontend has no snapshot latest; `monolit snapshot list frontend` shows what it has\n"
+    );
+}
+
+#[test]
+fn snapshots_age_out_but_never_the_latest_and_never_reach_git() {
+    let fixture = Fixture::synced();
+    let notes = fixture.clone_dir("frontend").join("notes.txt");
+    // 2027-01-15 08:00 UTC, then every six hours.
+    let (start, hour) = (1_800_000_000, 3_600);
+    for step in 0..10 {
+        fs::write(&notes, format!("draft {step}\n")).unwrap();
+        monolit_at(&fixture.ws, start + step * 6 * hour, &["snapshot"]);
+    }
+    // Everything from the last 24 hours, and before that the last of each day.
+    assert_eq!(
+        snapshot_ids(&fixture, "frontend"),
+        [
+            "20270115T200000Z",
+            "20270116T140000Z",
+            "20270116T200000Z",
+            "20270117T020000Z",
+            "20270117T080000Z",
+            "20270117T140000Z",
+        ]
+    );
+
+    // The timer snapshots before it syncs, and says so in one line.
+    let month_later = start + 30 * 24 * hour;
+    let output = monolit_at(&fixture.ws, month_later, &["schedule", "run"]);
+    assert!(
+        output.contains("\nsnapshot: 0 repo(s) saved, 1 unchanged since the last one\nrepo "),
+        "{output}"
+    );
+    // Work that has not changed for a month is still held: the latest snapshot never ages out.
+    assert_eq!(snapshot_ids(&fixture, "frontend"), ["20270117T140000Z"]);
+    fs::write(&notes, "a new draft\n").unwrap();
+    let output = monolit_at(&fixture.ws, month_later + hour, &["schedule", "run"]);
+    assert!(
+        output.contains("\nsnapshot: 1 repo(s) saved, 0 unchanged since the last one\n"),
+        "{output}"
+    );
+    // Once there is a newer one, the month-old snapshot goes.
+    assert_eq!(snapshot_ids(&fixture, "frontend"), ["20270214T090000Z"]);
+    fs::write(&notes, "a newer draft\n").unwrap();
+    monolit_at(&fixture.ws, month_later + 2 * hour, &["snapshot"]);
+    assert_eq!(
+        snapshot_ids(&fixture, "frontend"),
+        ["20270214T090000Z", "20270214T100000Z"]
+    );
+
+    // The owner sets how long they are kept.
+    append(
+        &fixture.ws.join("monolit.toml"),
+        "\n[snapshots]\nkeep_all_hours = 0\nkeep_days = 0\n",
+    );
+    monolit_at(&fixture.ws, month_later + 3 * hour, &["snapshot"]);
+    assert_eq!(snapshot_ids(&fixture, "frontend"), ["20270214T100000Z"]);
+
+    // Even with the top-level ignore rule gone, git at the top level cannot see a snapshot.
+    let gitignore = fixture.read(".gitignore").replace("/.monolit/\n", "");
+    fs::write(fixture.ws.join(".gitignore"), gitignore).unwrap();
+    let untracked = git(
+        &fixture.ws,
+        &["status", "--porcelain", "--untracked-files=all"],
+    );
+    assert!(untracked.contains("?? .monolit/"), "{untracked}");
+    assert!(!untracked.contains("snapshots"), "{untracked}");
 }
 
 // ---- refs ----

@@ -35,6 +35,28 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<String> {
         .to_string())
 }
 
+/// Run git in `dir` and return its stdout byte for byte, for output that is
+/// not text. Optional locks are off, so git does not refresh the clone's index
+/// as a side effect of looking at it.
+pub fn git_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .output()
+        .with_context(|| format!("failed to run git {}", args.join(" ")))?;
+    if !output.status.success() {
+        bail!(
+            "git {} failed in {}: {}",
+            args.join(" "),
+            dir.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(output.stdout)
+}
+
 /// Run git in `dir` and report only whether it succeeded.
 pub fn git_ok(dir: &Path, args: &[&str]) -> bool {
     run(dir, args).is_ok_and(|output| output.status.success())
