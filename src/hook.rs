@@ -5,13 +5,13 @@
 //! (Claude Code adds a synchronous SessionStart hook's stdout to the context).
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
-use crate::manifest::Workspace;
+use crate::manifest::{Mode, Workspace};
 use crate::schedule::{LOG, NO_PROMPT_ENV};
 use crate::testing::{self, Options, Outcome};
 
@@ -27,8 +27,10 @@ const CHECK_MARKER: &str = "hook check";
 const GUARD_MARKER: &str = "hook guard";
 /// The same, for the after-turn run of each changed repo's check.
 const VERIFY_MARKER: &str = "hook verify";
+/// The same, for prototype mode's refusal of new branches and worktrees.
+const BRANCH_MARKER: &str = "hook branch-guard";
 /// The events monolit writes hooks for.
-const EVENTS: [&str; 2] = ["SessionStart", "Stop"];
+const EVENTS: [&str; 3] = ["SessionStart", "Stop", "PreToolUse"];
 
 /// Quote for `sh`.
 pub fn quote(text: &str) -> String {
@@ -80,6 +82,7 @@ fn is_ours(handler: &Value) -> bool {
             || command.contains(CHECK_MARKER)
             || command.contains(GUARD_MARKER)
             || command.contains(VERIFY_MARKER)
+            || command.contains(BRANCH_MARKER)
     })
 }
 
@@ -168,9 +171,10 @@ pub struct Install {
     pub check: bool,
 }
 
-/// Add the session-start sync and whichever after-turn hooks were asked for,
-/// replacing earlier copies of all of them.
-pub fn install(ws: &Workspace, options: &Install) -> Result<()> {
+/// Write the session-start sync, whichever after-turn hooks were asked for,
+/// and the hook the workspace's mode calls for, replacing earlier copies of
+/// all of them. Returns the settings file and the binary the hooks run.
+fn write(ws: &Workspace, options: &Install) -> Result<(PathBuf, PathBuf)> {
     let Install { test, guard, check } = *options;
     let exe = std::env::current_exe().context("cannot tell where monolit is installed")?;
     let path = ws.root.join(SETTINGS);
@@ -189,9 +193,27 @@ pub fn install(ws: &Workspace, options: &Install) -> Result<()> {
     if test {
         groups(&mut settings, "Stop")?.push(after_turn_entry(&ws.root, &exe, CHECK_MARKER));
     }
+    if ws.manifest.workspace.mode == Mode::Prototype {
+        // The tool call arrives on stdin; exit status 2 refuses it.
+        let refuse = format!(
+            "cd {} && {} {BRANCH_MARKER}",
+            quote(&ws.root.to_string_lossy()),
+            quote(&exe.to_string_lossy())
+        );
+        groups(&mut settings, "PreToolUse")?.push(json!({
+            "matcher": "Bash",
+            "hooks": [{ "type": "command", "command": refuse }],
+        }));
+    }
     tidy(&mut settings, &untouched);
     write_settings(&path, &settings)?;
+    Ok((path, exe))
+}
 
+/// `monolit hook install`.
+pub fn install(ws: &Workspace, options: &Install) -> Result<()> {
+    let Install { test, guard, check } = *options;
+    let (path, exe) = write(ws, options)?;
     println!("installed a session-start sync in {}", path.display());
     println!(
         "each new or resumed session snapshots uncommitted work, then runs `monolit sync`, in the background"
@@ -213,9 +235,40 @@ pub fn install(ws: &Workspace, options: &Install) -> Result<()> {
             ws.manifest.checks.slow_after_seconds
         );
     }
+    if ws.manifest.workspace.mode == Mode::Prototype {
+        println!(
+            "prototype mode: Claude's shell commands that would create a branch or worktree in a repo are refused"
+        );
+    }
     println!("log: {}", ws.root.join(LOG).display());
     println!("runs {}", exe.display());
     Ok(())
+}
+
+/// Write the hooks again as they are installed now, so that they follow a
+/// change of mode. Returns whether any were installed to begin with.
+pub fn reinstall(ws: &Workspace) -> Result<bool> {
+    let settings = read_settings(&ws.root.join(SETTINGS))?;
+    let commands: Vec<&str> = EVENTS
+        .iter()
+        .filter_map(|event| settings["hooks"][event].as_array())
+        .flatten()
+        .filter_map(|group| group["hooks"].as_array())
+        .flatten()
+        .filter(|handler| is_ours(handler))
+        .filter_map(|handler| handler["command"].as_str())
+        .collect();
+    if commands.is_empty() {
+        return Ok(false);
+    }
+    let has = |marker: &str| commands.iter().any(|command| command.contains(marker));
+    let options = Install {
+        test: has(CHECK_MARKER),
+        guard: has(GUARD_MARKER),
+        check: has(VERIFY_MARKER),
+    };
+    write(ws, &options)?;
+    Ok(true)
 }
 
 /// Remove the entries `install` added; everything else in the file stays.

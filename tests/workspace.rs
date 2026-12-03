@@ -703,7 +703,7 @@ fn intellij_git_roots_follow_the_clones_once_asked_for() {
     assert!(
         fixture
             .read("monolit.lock")
-            .contains("[ide]\nintellij_roots = [\"frontend\", \"py-client\", \"shared-lib\"]\n"),
+            .contains("[ide]\nintellij_roots = [\"$PROJECT_DIR$/frontend\", \"$PROJECT_DIR$/py-client\", \"$PROJECT_DIR$/shared-lib\"]\n"),
         "{}",
         fixture.read("monolit.lock")
     );
@@ -712,6 +712,47 @@ fn intellij_git_roots_follow_the_clones_once_asked_for() {
     // Nothing to do, nothing said, nothing rewritten.
     let output = monolit(&fixture.ws, &["sync", "--no-map"]);
     assert!(!output.contains("ide:"), "{output}");
+    assert_eq!(fixture.read(".idea/vcs.xml"), with_all);
+
+    // In production mode a worktree of a clone is somewhere to work, so it is a root
+    // too. Prototype mode has one branch per repo, and takes it out again.
+    let elsewhere = fixture.work.join("frontend-elsewhere");
+    git(
+        &fixture.clone_dir("frontend"),
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "elsewhere",
+            elsewhere.to_str().unwrap(),
+        ],
+    );
+    let output = monolit(&fixture.ws, &["sync", "--no-map"]);
+    assert!(
+        output.ends_with(&format!(
+            "ide: added git roots for {} in .idea/vcs.xml\n",
+            elsewhere.display()
+        )),
+        "{output}"
+    );
+    let with_worktree = with_all.replace(
+        "\t</component>",
+        &format!(
+            "\t\t<mapping directory=\"{}\" vcs=\"Git\" />\n\t</component>",
+            elsewhere.display()
+        ),
+    );
+    assert_eq!(fixture.read(".idea/vcs.xml"), with_worktree);
+    monolit(&fixture.ws, &["mode", "prototype"]);
+    let output = monolit(&fixture.ws, &["sync", "--no-map"]);
+    assert!(
+        output.ends_with(&format!(
+            "ide: removed its git roots for {} in .idea/vcs.xml\n",
+            elsewhere.display()
+        )),
+        "{output}"
+    );
     assert_eq!(fixture.read(".idea/vcs.xml"), with_all);
 
     // A repo that leaves the workspace loses the root monolit gave it. The roots
@@ -1827,6 +1868,197 @@ frontend  uncommitted changes  echo frontend-ok
 
     let output = monolit_output(&fixture.ws, &["test", "nowhere"]);
     assert!(stderr_of(&output).contains("nowhere is not a repo in this workspace"));
+}
+
+// ---- modes ----
+
+/// Run a hook command as Claude Code does before a tool call: the call, as JSON, on stdin.
+fn run_hook_with(command: &str, input: &Value) -> Output {
+    use std::io::Write;
+    let elsewhere = tempfile::tempdir().unwrap();
+    let mut child = Command::new("sh")
+        .args(["-c", command])
+        .current_dir(elsewhere.path())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.to_string().as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn prototype_mode_refuses_new_branches_and_worktrees_and_says_so_in_one_line() {
+    let fixture = Fixture::synced();
+    monolit(&fixture.ws, &["hook", "install"]);
+    assert_eq!(
+        monolit(&fixture.ws, &["mode"]),
+        "production: branches and worktrees are fine; a change that spans repos is a feature (`monolit feature start <name> <repo>...`)\n`monolit mode prototype` switches\n"
+    );
+    let in_production = fixture.read("CLAUDE.md");
+    assert!(hook_settings(&fixture)["hooks"].get("PreToolUse").is_none());
+
+    let output = monolit(&fixture.ws, &["mode", "prototype"]);
+    assert_eq!(
+        output,
+        "\
+prototype: one branch per repo and nothing committed: do not create branches or worktrees; mark off each piece of work with `monolit unit start <name>` and `monolit unit done`
+map: 4 repos, 0 files parsed, 17 unchanged
+the hook that refuses new branches and worktrees is installed in .claude/settings.json
+"
+    );
+    assert!(
+        fixture
+            .read("monolit.toml")
+            .ends_with("\n[workspace]\nmode = \"prototype\"\n")
+    );
+
+    // Exactly one line of the generated block names the mode, and only that line changed.
+    let in_prototype = fixture.read("CLAUDE.md");
+    let changed: Vec<(&str, &str)> = in_production
+        .lines()
+        .zip(in_prototype.lines())
+        .filter(|(before, after)| before != after)
+        .collect();
+    assert_eq!(in_production.lines().count(), in_prototype.lines().count());
+    assert_eq!(
+        changed,
+        [(
+            "- This workspace is in production mode: branches and worktrees are fine; a change that spans repos is a feature (`monolit feature start <name> <repo>...`).",
+            "- This workspace is in prototype mode: one branch per repo and nothing committed: do not create branches or worktrees; mark off each piece of work with `monolit unit start <name>` and `monolit unit done`."
+        )]
+    );
+
+    let settings = hook_settings(&fixture);
+    let pre = settings["hooks"]["PreToolUse"].as_array().unwrap();
+    assert_eq!(pre.len(), 1, "{settings}");
+    assert_eq!(pre[0]["matcher"], "Bash");
+    let command = pre[0]["hooks"][0]["command"].as_str().unwrap();
+    assert!(command.ends_with(" hook branch-guard"), "{command}");
+    let (backend, top) = (fixture.clone_dir("backend"), fixture.ws.clone());
+    let call = |cwd: &Path, shell: &str| {
+        let input = json!({
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": { "command": shell },
+            "cwd": cwd,
+        });
+        run_hook_with(command, &input)
+    };
+
+    // Each way of making a branch or a worktree in a managed repo is refused, in one line.
+    for (cwd, shell, what, repo) in [
+        (
+            &backend,
+            "git worktree add ../backend-spike",
+            "worktree",
+            "backend",
+        ),
+        (&backend, "git switch -c spike", "branch", "backend"),
+        (&backend, "git checkout -b spike", "branch", "backend"),
+        (&backend, "git branch spike", "branch", "backend"),
+        (
+            &top,
+            "git -C backend checkout -b spike",
+            "branch",
+            "backend",
+        ),
+        (
+            &top,
+            "cd frontend && git fetch && git switch --create spike",
+            "branch",
+            "frontend",
+        ),
+    ] {
+        let refused = call(cwd, shell);
+        assert_eq!(refused.status.code(), Some(2), "{shell}");
+        assert_eq!(
+            stderr_of(&refused),
+            format!(
+                "prototype mode: no new {what} in {repo}; keep to its one branch, and mark off this piece of work with `monolit unit start <name>` instead\n"
+            ),
+            "{shell}"
+        );
+    }
+    // Everything else goes through, the top-level repository's own branches included.
+    for (cwd, shell) in [
+        (&backend, "git switch main"),
+        (&backend, "git branch"),
+        (&backend, "git branch -d spike"),
+        (&backend, "git status && cargo test"),
+        (&top, "git checkout -b workspace-notes"),
+        (&top, "ls backend"),
+    ] {
+        let allowed = call(cwd, shell);
+        assert_eq!(allowed.status.code(), Some(0), "{shell}: {allowed:?}");
+        assert!(allowed.stderr.is_empty(), "{shell}");
+    }
+    assert_eq!(current_branch(&backend), "main");
+    assert_eq!(git(&backend, &["branch", "--list", "spike"]), "");
+
+    // A feature is a new branch in each repo, so it waits for production mode.
+    let refused = monolit_output(&fixture.ws, &["feature", "start", "orders", "backend"]);
+    assert!(!refused.status.success());
+    assert!(
+        stderr_of(&refused)
+            .starts_with("error: this workspace is in prototype mode: one branch per repo"),
+        "{}",
+        stderr_of(&refused)
+    );
+
+    // The owner's own terminal is not stopped; what it leaves behind is called a problem here.
+    git(&backend, &["branch", "spike"]);
+    let status = monolit(&fixture.ws, &["status"]);
+    assert!(
+        row(&status, "backend").ends_with("1 extra local branch"),
+        "{status}"
+    );
+    assert!(
+        status.contains("\nprototype mode keeps one branch per repo: extra worktrees and branches are where work gets duplicated; remove them once nothing in them is needed\n"),
+        "{status}"
+    );
+
+    // An open unit belongs to prototype mode, and has to be closed before leaving it.
+    monolit(&fixture.ws, &["unit", "start", "first"]);
+    let refused = monolit_output(&fixture.ws, &["mode", "production"]);
+    assert_eq!(
+        stderr_of(&refused),
+        "error: unit first is open; close it with `monolit unit done` before leaving prototype mode\n"
+    );
+    monolit(&fixture.ws, &["unit", "done"]);
+    let output = monolit(&fixture.ws, &["mode", "production"]);
+    assert!(
+        output.ends_with("the hook that refuses new branches and worktrees is removed from .claude/settings.json\n"),
+        "{output}"
+    );
+    assert_eq!(fixture.read("CLAUDE.md"), in_production);
+    assert!(hook_settings(&fixture)["hooks"].get("PreToolUse").is_none());
+    assert!(
+        hook_settings(&fixture)["hooks"]["SessionStart"].is_array(),
+        "the other hooks stay"
+    );
+    // In production the same status line is only a count.
+    let status = monolit(&fixture.ws, &["status"]);
+    assert!(
+        row(&status, "backend").ends_with("1 extra local branch"),
+        "{status}"
+    );
+    assert!(!status.contains("prototype"), "{status}");
+    assert_eq!(
+        monolit(&fixture.ws, &["mode", "production"]),
+        "already in production mode\n"
+    );
+    let unknown = monolit_output(&fixture.ws, &["mode", "staging"]);
+    assert_eq!(
+        stderr_of(&unknown),
+        "error: there is no mode \"staging\"; the modes are `prototype` and `production`\n"
+    );
 }
 
 // ---- checks and timings ----
@@ -3372,6 +3604,7 @@ fn snapshots_age_out_but_never_the_latest_and_never_reach_git() {
 #[test]
 fn units_record_the_files_each_piece_of_work_touched() {
     let fixture = Fixture::synced();
+    monolit(&fixture.ws, &["mode", "prototype"]);
     let (backend, frontend) = (fixture.clone_dir("backend"), fixture.clone_dir("frontend"));
     let (start, minute) = (1_800_000_000, 60);
     let at = |minutes: u64, args: &[&str]| monolit_at(&fixture.ws, start + minutes * minute, args);

@@ -52,6 +52,7 @@ existing top-level git repo is kept; otherwise one is created. Inside a clone,
 | `status [--verbose]` | Each repo's branch, distance from upstream and what needs attention. No fetch. |
 | `snapshot` | Save every repo's uncommitted and untracked work under `.monolit/snapshots/`. |
 | `snapshot list [repo]` / `show <repo> <id>` / `restore <repo> <id>` | List snapshots, print one's patch, or put one back into a clean checkout. |
+| `mode [prototype\|production]` | Show the workspace's mode, or switch it. |
 | `unit start <name>` / `done` | Open and close a named piece of work; closing records the files it touched and a patch per repo. |
 | `unit list` / `log` | Every unit with its files, marking those more than one unit touched; `log` prints a Markdown table. |
 | `guard` | The guarded words (by default `monolit`) in the lines a repo would gain. Fails if there are any. |
@@ -144,6 +145,8 @@ intellij = true
   hand, say) are never removed or reordered. The ones it added are recorded in
   `monolit.lock`, and only those are removed when a repo leaves the workspace.
 - Nothing happens unless the top level has an `.idea/` directory.
+- In production mode the worktrees of each clone are git roots too. Prototype
+  mode keeps to the clones and removes the worktree roots monolit added.
 - With the option off, `status` says `not a git root in the IDE` for a clone
   with no mapping, and `init` asks (at a terminal) or points it out.
 
@@ -187,6 +190,43 @@ keep_days = 7
 max_file_mb = 20
 ```
 
+## Modes
+
+A workspace is worked in one of two ways, and says which:
+
+```toml
+[workspace]
+mode = "prototype"     # or "production", the default
+```
+
+- **Prototype**: one large change built across several repos before any of it
+  is reviewed. One working branch per repo, everything uncommitted, no new
+  branches or worktrees, and a log of units so the pull requests can be split
+  later.
+- **Production**: ordinary work. Branches and worktrees are welcome, and
+  `feature` is how one change spans repos.
+
+`monolit mode` prints the mode. `monolit mode prototype` (or `production`)
+writes it to `monolit.toml`, regenerates the `CLAUDE.md` block, and reinstalls
+the hooks if any are installed.
+
+| | Prototype | Production |
+|---|---|---|
+| Claude creating a branch or worktree in a repo | Refused by a `PreToolUse` hook, in one line that points to `monolit unit start` | Allowed |
+| Extra worktrees and local branches in `status` | Counted, and called a problem | Counted |
+| Uncommitted work with no unit open | `status` says so | Not mentioned |
+| `feature start` | Refused, with the reason | As usual |
+| IDE git roots | Clones only | Clones and their worktrees |
+| Snapshots | On | On |
+
+- The hook is installed by `monolit hook install` while the mode is prototype.
+  It reads Claude's shell commands for `git worktree add`, `git switch -c`,
+  `git checkout -b` and `git branch <new>` aimed at a managed repo. It does not
+  touch your own terminal, and the top-level repository is yours to branch.
+- The generated `CLAUDE.md` block carries one line naming the mode and its
+  rule. Switching mode rewrites that line and nothing else.
+- Leaving prototype mode with a unit open is refused until the unit is closed.
+
 ## Units: a log of work that is not committed yet
 
 When a large change is built across several repos before any of it is
@@ -210,8 +250,8 @@ monolit unit log >> progress.md  # a Markdown table, wherever you keep your log
 - **Shared files are marked.** `unit list` puts a `*` on every file more than
   one unit touched and names the units; these are where a later split needs
   thought.
-- **`status`** shows the open unit, or `no unit open` once any repo has changed
-  since the last unit closed.
+- **`status`** shows the open unit. In prototype mode it also says `no unit
+  open` once any repo holds work that no unit covers.
 - The snapshots an open unit starts from are kept until it is closed.
 
 ## Keeping the workspace out of the repos
@@ -416,7 +456,9 @@ consumer's `Cargo.lock` records the local path; do not commit that.
 
 ## Features: one change across several repos
 
-A feature is a branch of the same name in each repo it touches.
+A feature is a branch of the same name in each repo it touches. It is
+production mode's way to span repos; in prototype mode `feature start` is
+refused.
 
 ```sh
 monolit feature start orders-v2 backend frontend

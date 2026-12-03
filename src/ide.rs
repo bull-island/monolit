@@ -13,17 +13,39 @@ use std::path::Path;
 use anyhow::{Context, Result};
 
 use crate::git;
-use crate::manifest::{Lock, Workspace};
+use crate::manifest::{Lock, Mode, Workspace};
 
 const VCS: &str = ".idea/vcs.xml";
 const COMPONENT: &str = "name=\"VcsDirectoryMappings\"";
+/// How IntelliJ writes the project's own directory.
+const PROJECT_DIR: &str = "$PROJECT_DIR$";
 
-fn directory(name: &str) -> String {
-    format!("$PROJECT_DIR$/{name}")
+/// The `directory` IntelliJ would write for a path: relative to the project
+/// when the path is inside it.
+fn directory(root: &Path, path: &Path) -> String {
+    match path.strip_prefix(root) {
+        Ok(inside) => format!("{PROJECT_DIR}/{}", inside.to_string_lossy()),
+        Err(_) => path.to_string_lossy().into_owned(),
+    }
 }
 
-fn mapping(name: &str) -> String {
-    format!("<mapping directory=\"{}\" vcs=\"Git\" />", directory(name))
+/// A mapping's `directory` as a plain path, so the two ways of writing one compare equal.
+fn absolute(root: &Path, directory: &str) -> String {
+    match directory.strip_prefix(PROJECT_DIR) {
+        Some(inside) => format!("{}{inside}", root.to_string_lossy()),
+        None => directory.to_string(),
+    }
+}
+
+fn mapping(directory: &str) -> String {
+    format!("<mapping directory=\"{directory}\" vcs=\"Git\" />")
+}
+
+/// What to call a root when telling the user about it.
+fn label(directory: &str) -> &str {
+    directory
+        .strip_prefix(PROJECT_DIR)
+        .map_or(directory, |inside| inside.trim_start_matches('/'))
 }
 
 /// The `directory` of every mapping in the file.
@@ -38,10 +60,17 @@ fn directories(text: &str) -> BTreeSet<&str> {
         .collect()
 }
 
-/// Whether the file already maps the clone `name`, by project-relative or absolute path.
-fn is_mapped(root: &Path, mapped: &BTreeSet<&str>, name: &str) -> bool {
-    mapped.contains(directory(name).as_str())
-        || mapped.contains(root.join(name).to_string_lossy().as_ref())
+/// The roots among `wanted` that the file does not map yet.
+fn unmapped_among(root: &Path, text: &str, wanted: &[String]) -> Vec<String> {
+    let mapped: BTreeSet<String> = directories(text)
+        .into_iter()
+        .map(|directory| absolute(root, directory))
+        .collect();
+    wanted
+        .iter()
+        .filter(|directory| !mapped.contains(&absolute(root, directory)))
+        .cloned()
+        .collect()
 }
 
 /// Clones that IntelliJ does not treat as git roots, when the project has a
@@ -50,10 +79,12 @@ pub fn unmapped(ws: &Workspace) -> BTreeSet<String> {
     let Ok(text) = fs::read_to_string(ws.root.join(VCS)) else {
         return BTreeSet::new();
     };
-    let mapped = directories(&text);
     clones(ws)
         .into_iter()
-        .filter(|name| !is_mapped(&ws.root, &mapped, name))
+        .filter(|name| {
+            let root = directory(&ws.root, &ws.root.join(name));
+            !unmapped_among(&ws.root, &text, &[root]).is_empty()
+        })
         .collect()
 }
 
@@ -66,41 +97,65 @@ fn clones(ws: &Workspace) -> Vec<String> {
         .collect()
 }
 
+/// The git roots the IDE should show: every clone, and in production mode
+/// every worktree of a clone as well. Prototype mode has one branch per repo,
+/// so a worktree there is not something to work in.
+fn wanted(ws: &Workspace) -> Vec<String> {
+    let mut wanted = Vec::new();
+    for name in clones(ws) {
+        let dir = ws.root.join(&name);
+        wanted.push(directory(&ws.root, &dir));
+        if ws.manifest.workspace.mode == Mode::Production {
+            let listing = git::git(&dir, &["worktree", "list", "--porcelain"]).unwrap_or_default();
+            wanted.extend(
+                listing
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("worktree "))
+                    .skip(1)
+                    .map(|path| directory(&ws.root, Path::new(path))),
+            );
+        }
+    }
+    wanted
+}
+
 /// Whether the workspace root is an IntelliJ project that lists its git roots.
 pub fn has_project(root: &Path) -> bool {
     root.join(VCS).is_file()
 }
 
-/// Give every clone a git mapping, and take out the mappings monolit added for
-/// repos that have left the workspace. Does nothing unless the manifest asks
-/// for it and the root is an IntelliJ project. Returns what changed, for printing.
+/// Give every root that is wanted a git mapping, and take out the mappings
+/// monolit added for roots that no longer are. Does nothing unless the manifest
+/// asks for it and the root is an IntelliJ project. Returns what changed, for printing.
 pub fn sync_roots(ws: &Workspace, lock: &mut Lock) -> Result<Option<String>> {
     if !ws.manifest.ide.intellij || !ws.root.join(".idea").is_dir() {
         return Ok(None);
     }
     let path = ws.root.join(VCS);
     let existing = fs::read_to_string(&path).unwrap_or_default();
-    let clones = clones(ws);
+    let wanted = wanted(ws);
 
-    // Out first: mappings of ours for repos that are gone.
+    // Out first: mappings of ours for roots that are gone.
     let gone: Vec<String> = lock
         .ide
         .intellij_roots
         .iter()
-        .filter(|name| !clones.contains(name))
+        .filter(|directory| !wanted.contains(directory))
         .cloned()
         .collect();
     let mut text: String = existing
         .split_inclusive('\n')
-        .filter(|line| !gone.iter().any(|name| line.trim() == mapping(name)))
+        .filter(|line| {
+            !gone
+                .iter()
+                .any(|directory| line.trim() == mapping(directory))
+        })
         .collect();
-    lock.ide.intellij_roots.retain(|name| !gone.contains(name));
+    lock.ide
+        .intellij_roots
+        .retain(|directory| !gone.contains(directory));
 
-    let mapped = directories(&text);
-    let missing: Vec<String> = clones
-        .into_iter()
-        .filter(|name| !is_mapped(&ws.root, &mapped, name))
-        .collect();
+    let missing = unmapped_among(&ws.root, &text, &wanted);
     if !missing.is_empty() {
         text = with_mappings(&text, &missing);
         lock.ide.intellij_roots.extend(missing.iter().cloned());
@@ -111,26 +166,33 @@ pub fn sync_roots(ws: &Workspace, lock: &mut Lock) -> Result<Option<String>> {
         return Ok(None);
     }
     fs::write(&path, text).with_context(|| format!("cannot write {}", path.display()))?;
+    let labels = |directories: &[String]| {
+        directories
+            .iter()
+            .map(|directory| label(directory))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     let mut changes = Vec::new();
     if !missing.is_empty() {
-        changes.push(format!("added git roots for {}", missing.join(", ")));
+        changes.push(format!("added git roots for {}", labels(&missing)));
     }
     if !gone.is_empty() {
-        changes.push(format!("removed its git roots for {}", gone.join(", ")));
+        changes.push(format!("removed its git roots for {}", labels(&gone)));
     }
     Ok(Some(format!("ide: {} in {VCS}", changes.join(", "))))
 }
 
-/// `text` with a mapping for each of `names` after the mappings already there,
-/// in the file's own indentation and line endings.
-fn with_mappings(text: &str, names: &[String]) -> String {
+/// `text` with a mapping for each of `directories` after the mappings already
+/// there, in the file's own indentation and line endings.
+fn with_mappings(text: &str, directories: &[String]) -> String {
     let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let indent_of = |line: &str| line[..line.len() - line.trim_start().len()].to_string();
     let rendered = |indent: &str| -> String {
-        names
+        directories
             .iter()
-            .map(|name| format!("{indent}{}{newline}", mapping(name)))
+            .map(|directory| format!("{indent}{}{newline}", mapping(directory)))
             .collect()
     };
 
@@ -180,7 +242,25 @@ mod tests {
     use super::*;
 
     fn names(names: &[&str]) -> Vec<String> {
-        names.iter().map(|name| name.to_string()).collect()
+        names
+            .iter()
+            .map(|name| format!("{PROJECT_DIR}/{name}"))
+            .collect()
+    }
+
+    #[test]
+    fn a_root_is_the_same_however_its_directory_is_written() {
+        let root = Path::new("/work");
+        assert_eq!(directory(root, Path::new("/work/api")), "$PROJECT_DIR$/api");
+        assert_eq!(
+            directory(root, Path::new("/elsewhere/api")),
+            "/elsewhere/api"
+        );
+        let text = "<mapping directory=\"/work/api\" vcs=\"Git\" />";
+        let wanted = names(&["api", "web"]);
+        assert_eq!(unmapped_among(root, text, &wanted), names(&["web"]));
+        assert_eq!(label("$PROJECT_DIR$/api"), "api");
+        assert_eq!(label("/elsewhere/api"), "/elsewhere/api");
     }
 
     #[test]

@@ -11,7 +11,7 @@ use crate::git::{self, git};
 use crate::guard;
 use crate::ide;
 use crate::links;
-use crate::manifest::Workspace;
+use crate::manifest::{Mode, Workspace};
 use crate::snapshot;
 use crate::sync::print_table;
 use crate::unit;
@@ -262,6 +262,15 @@ pub fn status(ws: &Workspace, verbose: bool) -> Result<()> {
     } else if !details.is_empty() {
         println!(
             "`monolit status --verbose` names the files, worktrees and branches counted above"
+        );
+    }
+    let duplicates = cloned
+        .iter()
+        .any(|status| !status.worktrees.is_empty() || !status.branches.is_empty());
+    if duplicates && ws.manifest.workspace.mode == Mode::Prototype {
+        println!(
+            "prototype mode keeps one branch per repo: extra worktrees and branches are where \
+             work gets duplicated; remove them once nothing in them is needed"
         );
     }
     if cloned.iter().any(|status| !status.both_sides.is_empty()) {

@@ -15,7 +15,7 @@ use anyhow::{Context, Result, bail};
 use crate::forge::{self, PullRequest};
 use crate::git::{self, git};
 use crate::links;
-use crate::manifest::Workspace;
+use crate::manifest::{Mode, Workspace};
 use crate::sync::print_table;
 
 const LINKS_START: &str = "<!-- monolit:links:start -->";
@@ -85,6 +85,13 @@ fn members(ws: &Workspace, feature: &str) -> Result<Vec<Member>> {
 
 /// Create (or switch to) the feature's branch in each named repo, and write its brief.
 pub fn start(ws: &Workspace, feature: &str, repos: &[String]) -> Result<()> {
+    if ws.manifest.workspace.mode == Mode::Prototype {
+        bail!(
+            "this workspace is in prototype mode: one branch per repo, and units to log the \
+             work (`monolit unit start <name>`). A feature is a new branch in each repo, \
+             which `monolit mode production` allows again"
+        );
+    }
     validate_feature(ws, feature)?;
     let lock = ws.lock()?;
 

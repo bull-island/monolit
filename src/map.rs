@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::detect::{self, RepoInfo};
 use crate::git::{self, Tree};
 use crate::links::{self, Packages};
-use crate::manifest::{LockEntry, RepoSpec, Workspace};
+use crate::manifest::{LockEntry, Mode, RepoSpec, Workspace};
 use crate::symbols::{self, Symbol};
 
 /// Bump when symbol extraction changes, so caches written by older versions are discarded.
@@ -111,6 +111,7 @@ pub fn map(ws: &Workspace) -> Result<()> {
         &rows,
         &links::describe_all(&links, artifacts),
         layout,
+        ws.manifest.workspace.mode,
     )?;
     let parsed: usize = mapped.values().map(|repo| repo.parsed).sum();
     let reused: usize = mapped.values().map(|repo| repo.reused).sum();
@@ -555,7 +556,13 @@ fn index_row(name: &str, info: &RepoInfo) -> String {
 
 /// Write the index into the top-level CLAUDE.md, replacing the previous block
 /// and leaving everything the user wrote around it untouched.
-fn write_index(root: &Path, rows: &[String], connections: &[String], layout: bool) -> Result<()> {
+fn write_index(
+    root: &Path,
+    rows: &[String],
+    connections: &[String],
+    layout: bool,
+    mode: Mode,
+) -> Result<()> {
     let rules_hold = if layout {
         "layout and public definitions"
     } else {
@@ -600,11 +607,11 @@ fn write_index(root: &Path, rows: &[String], connections: &[String], layout: boo
          run it and present what it finds as suggestions; do not act on them unasked.\n\
          - `monolit status` shows each repo's branch and distance from upstream; `monolit sync` \
          updates every repo and this map.\n\
-         - A change that spans repos is a feature: the same branch name in each repo it touches, \
-         with a brief at `features/<branch>.md`. Before continuing such work, read its brief and \
-         run `monolit feature status`; keep the brief's Notes current as you go.\n\
+         - This workspace is in {} mode: {}.\n\
          {INDEX_END}",
-        rows.join("\n")
+        rows.join("\n"),
+        mode.name(),
+        mode.rule()
     );
     let path = root.join("CLAUDE.md");
     let existing = fs::read_to_string(&path).unwrap_or_default();

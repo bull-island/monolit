@@ -16,7 +16,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::git::{self, Tree, git};
-use crate::manifest::Workspace;
+use crate::manifest::{Mode, Workspace};
 use crate::snapshot::{self, Outcome, Snapshot};
 use crate::sync::print_table;
 
@@ -518,26 +518,37 @@ pub fn log(ws: &Workspace) -> Result<()> {
     Ok(())
 }
 
-/// What `status` says about units: the open one, or that work has gone on
-/// since the last one closed. Nothing is written to find out.
+/// What `status` says about units: the open one, or, in prototype mode, that
+/// work is going on outside any unit. Nothing is written to find out.
 pub fn status_line(ws: &Workspace) -> Result<Option<String>> {
     if let Some(open) = open(ws) {
         return Ok(Some(describe_open(&open)));
     }
-    let Some(last) = closed(ws).pop() else {
+    // Only prototype mode logs its work in units; elsewhere their absence is not news.
+    if ws.manifest.workspace.mode != Mode::Prototype {
         return Ok(None);
+    }
+    let repos = |count: usize, one: &str, many: &str| match count {
+        1 => format!("1 repo {one}"),
+        count => format!("{count} repos {many}"),
     };
-    let changed = changed_since(ws, &last.after)?;
-    Ok((changed > 0).then(|| {
-        format!(
-            "no unit open, and {} changed since {} closed; `monolit unit start <name>` opens one",
-            match changed {
-                1 => "1 repo has".to_string(),
-                count => format!("{count} repos have"),
-            },
-            last.name
-        )
-    }))
+    let what = match closed(ws).pop() {
+        Some(last) => {
+            let changed = changed_since(ws, &last.after)?;
+            (changed > 0).then(|| {
+                format!(
+                    "{} changed since {} closed",
+                    repos(changed, "has", "have"),
+                    last.name
+                )
+            })
+        }
+        None => {
+            let working = changed_since(ws, &BTreeMap::new())?;
+            (working > 0).then(|| format!("{} uncommitted work", repos(working, "holds", "hold")))
+        }
+    };
+    Ok(what.map(|what| format!("no unit open, and {what}; `monolit unit start <name>` opens one")))
 }
 
 /// How many repos no longer match the states a unit ended on.

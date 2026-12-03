@@ -41,6 +41,52 @@ pub struct Manifest {
     pub ide: IdeSpec,
     #[serde(default)]
     pub checks: ChecksSpec,
+    #[serde(default)]
+    pub workspace: WorkspaceSpec,
+}
+
+/// How the workspace is being worked in.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceSpec {
+    #[serde(default)]
+    pub mode: Mode,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    /// One large change built across several repos before any of it is
+    /// reviewed: one branch per repo, everything uncommitted, units to log it.
+    Prototype,
+    /// Ordinary work: branches and worktrees are welcome, and a feature is how
+    /// one change spans repos.
+    #[default]
+    Production,
+}
+
+impl Mode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::Prototype => "prototype",
+            Mode::Production => "production",
+        }
+    }
+
+    /// The mode's rule, in one line.
+    pub fn rule(self) -> &'static str {
+        match self {
+            Mode::Prototype => {
+                "one branch per repo and nothing committed: do not create branches or \
+                 worktrees; mark off each piece of work with `monolit unit start <name>` \
+                 and `monolit unit done`"
+            }
+            Mode::Production => {
+                "branches and worktrees are fine; a change that spans repos is a feature \
+                 (`monolit feature start <name> <repo>...`)"
+            }
+        }
+    }
 }
 
 /// How the after-turn hook treats checks.
@@ -228,7 +274,7 @@ pub struct Lock {
 /// What monolit added to IDE project files, so it only ever removes its own.
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct IdeLock {
-    /// Repos whose git mapping in `.idea/vcs.xml` monolit wrote.
+    /// The `directory` of each git mapping in `.idea/vcs.xml` that monolit wrote.
     #[serde(default)]
     pub intellij_roots: Vec<String>,
 }
@@ -357,6 +403,37 @@ pub fn set_repo_key(root: &Path, repo: &str, key: &str, value: &str) -> Result<(
         );
     }
     fs::write(&path, updated).with_context(|| format!("cannot write {}", path.display()))
+}
+
+/// Write the mode into the manifest as text: over the line that sets it now,
+/// else into the `[workspace]` section, else in a new one at the end.
+pub fn set_mode(root: &Path, mode: Mode) -> Result<()> {
+    let path = root.join(MANIFEST);
+    let text =
+        fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
+    let setting = format!("mode = {}", toml_string(mode.name()));
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let header = lines.iter().position(|line| line.trim() == "[workspace]");
+    match header {
+        Some(header) => {
+            let end = lines[header + 1..]
+                .iter()
+                .position(|line| line.trim_start().starts_with('['))
+                .map_or(lines.len(), |offset| header + 1 + offset);
+            let current = lines[header + 1..end].iter().position(|line| {
+                line.trim_start()
+                    .strip_prefix("mode")
+                    .is_some_and(|rest| rest.trim_start().starts_with('='))
+            });
+            match current {
+                Some(offset) => lines[header + 1 + offset] = setting,
+                None => lines.insert(header + 1, setting),
+            }
+        }
+        None => lines.extend([String::new(), "[workspace]".to_string(), setting]),
+    }
+    fs::write(&path, lines.join("\n") + "\n")
+        .with_context(|| format!("cannot write {}", path.display()))
 }
 
 /// Turn on keeping IntelliJ's git roots in step, by adding the section as text.

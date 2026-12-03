@@ -16,6 +16,7 @@ mod ide;
 mod links;
 mod manifest;
 mod map;
+mod mode;
 mod refs;
 mod schedule;
 mod snapshot;
@@ -88,6 +89,12 @@ enum Command {
     Snapshot {
         #[command(subcommand)]
         command: Option<SnapshotCommand>,
+    },
+    /// Show the workspace's mode, or switch between `prototype` and `production`
+    Mode {
+        /// `prototype`: one uncommitted branch per repo, no new branches or worktrees.
+        /// `production`: ordinary work, with features
+        mode: Option<String>,
     },
     /// Record named pieces of work on uncommitted branches, and the files each one touched
     Unit {
@@ -259,6 +266,9 @@ enum HookCommand {
     /// What a background check runs: one repo's check, to completion
     #[command(hide = true)]
     BackgroundCheck { repo: String },
+    /// What prototype mode's hook runs: refuse a tool call that creates a branch or worktree
+    #[command(hide = true)]
+    BranchGuard,
     /// What the after-turn hook runs: test quietly, and block the stop on a new failure
     #[command(hide = true)]
     Check,
@@ -365,6 +375,7 @@ fn run(command: Command) -> Result<ExitCode> {
                     hook::install(&ws, &hook::Install { test, guard, check })?
                 }
                 HookCommand::Verify => return check::hook(&ws),
+                HookCommand::BranchGuard => return mode::branch_guard(&ws),
                 HookCommand::BackgroundCheck { repo } => check::background(&ws, &repo)?,
                 HookCommand::Remove => hook::remove(&ws)?,
                 HookCommand::Guard => return guard::hook(&ws),
@@ -408,6 +419,13 @@ fn run(command: Command) -> Result<ExitCode> {
             };
             if !done {
                 return Ok(ExitCode::FAILURE);
+            }
+        }
+        Command::Mode { mode } => {
+            let ws = Workspace::discover()?;
+            match mode {
+                Some(mode) => mode::set(&ws, &mode)?,
+                None => mode::show(&ws),
             }
         }
         Command::Unit { command } => {

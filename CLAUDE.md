@@ -33,6 +33,7 @@ If `cargo` is not found, run `source "$HOME/.cargo/env"` first.
 - `src/check.rs`, `src/timings.rs` `check` (also in the background) and `timings`
 - `src/snapshot.rs`, `src/unit.rs` `snapshot ...` and `unit ...`: copies of uncommitted work, and the log built on them
 - `src/status.rs` `status`: what each clone needs attention for
+- `src/mode.rs` `mode`: prototype and production, and the hook that refuses new branches in prototype
 - `src/guard.rs` `guard`: words that must not get into a managed repo
 - `src/ide.rs` IntelliJ's git roots
 - `src/links.rs`, `src/artifact.rs` `deps`, `link`, `unlink`, `artifact ...`
