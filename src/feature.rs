@@ -154,6 +154,9 @@ pub fn start(ws: &Workspace, feature: &str, repos: &[String]) -> Result<()> {
             "wrote features/{feature}.md: describe the change there; pull requests are built from it"
         );
     }
+    println!(
+        "commit in each repo as usual, then `monolit feature pr {feature}` opens the pull requests"
+    );
     Ok(())
 }
 

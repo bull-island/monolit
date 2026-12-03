@@ -205,6 +205,7 @@ pub fn install(ws: &Workspace, minutes: u32) -> Result<()> {
     println!("job: {}", path.display());
     println!("log: {}", ws.root.join(LOG).display());
     println!("runs {}", exe.display());
+    println!("`monolit schedule status` shows what the last run logged");
     Ok(())
 }
 

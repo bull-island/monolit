@@ -32,7 +32,7 @@ If `cargo` is not found, run `source "$HOME/.cargo/env"` first.
 - `src/testing.rs` `test`: which repos a local change reaches, and running their tests; the runner `check` shares
 - `src/check.rs`, `src/timings.rs` `check` (also in the background) and `timings`
 - `src/snapshot.rs`, `src/unit.rs` `snapshot ...` and `unit ...`: copies of uncommitted work, and the log built on them
-- `src/status.rs` `status`: what each clone needs attention for
+- `src/status.rs`, `src/next.rs` `status` and `next`: what each clone needs attention for, and what to do about it
 - `src/mode.rs` `mode`: prototype and production, and the hook that refuses new branches in prototype
 - `src/guard.rs` `guard`: words that must not get into a managed repo
 - `src/ide.rs` IntelliJ's git roots
@@ -56,3 +56,9 @@ If `cargo` is not found, run `source "$HOME/.cargo/env"` first.
 - Search tools skip git-ignored directories. Any new code that git-ignores a
   clone must go through `manifest::ignore_clones`, which also writes `.ignore`.
 - Tests assert on exact output text; when wording changes, update them together.
+- The generated `CLAUDE.md` block is in every turn's context. It holds the table,
+  the connections and three lines; put new guidance in a command's own output or
+  in `monolit --help` (`WHEN_TO_USE` in `src/main.rs`), not there.
+- Snapshots, units and checks must not write into a clone, its `.git` included:
+  no stash, ref or object. Read with git, store under `.monolit/`.
+- Tests that depend on the time set `MONOLIT_NOW` (seconds since 1970).

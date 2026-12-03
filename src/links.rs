@@ -741,7 +741,7 @@ pub fn link(ws: &Workspace) -> Result<()> {
         .collect();
     print_table(["repo", "now builds", "from"], &rows);
     println!(
-        "while linked, a consumer's Cargo.lock records the local path; do not commit that change"
+        "while linked, a consumer's Cargo.lock records the local path; do not commit that change. `monolit unlink` undoes the linking"
     );
     Ok(())
 }

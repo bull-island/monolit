@@ -27,6 +27,8 @@ const CHECK_MARKER: &str = "hook check";
 const GUARD_MARKER: &str = "hook guard";
 /// The same, for the after-turn run of each changed repo's check.
 const VERIFY_MARKER: &str = "hook verify";
+/// The same, for what a session is told as it starts.
+const SESSION_MARKER: &str = "hook session";
 /// The same, for prototype mode's refusal of new branches and worktrees.
 const BRANCH_MARKER: &str = "hook branch-guard";
 /// The events monolit writes hooks for.
@@ -51,11 +53,26 @@ fn command(root: &Path, exe: &Path) -> String {
     )
 }
 
-fn entry(command: &str) -> Value {
+/// The session-start group: the sync, in the background, and beside it what
+/// needs attention, whose few lines Claude Code adds to the session's context.
+fn entry(command: &str, session: &str) -> Value {
     json!({
         "matcher": MATCHER,
-        "hooks": [{ "type": "command", "command": command, "async": true }],
+        "hooks": [
+            { "type": "command", "command": command, "async": true },
+            { "type": "command", "command": session },
+        ],
     })
+}
+
+/// Snapshot, then print what needs attention. Its stdout is for the model;
+/// anything that goes wrong belongs in the log.
+fn session_command(root: &Path, exe: &Path) -> String {
+    format!(
+        "cd {} && mkdir -p .monolit && {} {SESSION_MARKER} 2>> {LOG}",
+        quote(&root.to_string_lossy()),
+        quote(&exe.to_string_lossy())
+    )
 }
 
 /// Run one of monolit's after-turn checks, named by its marker. Exit status 2
@@ -83,6 +100,7 @@ fn is_ours(handler: &Value) -> bool {
             || command.contains(GUARD_MARKER)
             || command.contains(VERIFY_MARKER)
             || command.contains(BRANCH_MARKER)
+            || command.contains(SESSION_MARKER)
     })
 }
 
@@ -183,7 +201,10 @@ fn write(ws: &Workspace, options: &Install) -> Result<(PathBuf, PathBuf)> {
     for event in EVENTS {
         remove_ours(groups(&mut settings, event)?);
     }
-    groups(&mut settings, "SessionStart")?.push(entry(&command(&ws.root, &exe)));
+    groups(&mut settings, "SessionStart")?.push(entry(
+        &command(&ws.root, &exe),
+        &session_command(&ws.root, &exe),
+    ));
     if guard {
         groups(&mut settings, "Stop")?.push(after_turn_entry(&ws.root, &exe, GUARD_MARKER));
     }
@@ -217,6 +238,9 @@ pub fn install(ws: &Workspace, options: &Install) -> Result<()> {
     println!("installed a session-start sync in {}", path.display());
     println!(
         "each new or resumed session snapshots uncommitted work, then runs `monolit sync`, in the background"
+    );
+    println!(
+        "it also opens on the output of `monolit next`: up to eight lines, and none when all is well"
     );
     if test {
         println!(
@@ -327,6 +351,13 @@ mod tests {
             text.ends_with("'/bin/monolit' schedule run >> .monolit/sync.log 2>&1"),
             "{text}"
         );
-        assert!(is_ours(&entry(&text)["hooks"][0]));
+        let session = session_command(Path::new("/w"), Path::new("/bin/monolit"));
+        assert_eq!(
+            session,
+            "cd '/w' && mkdir -p .monolit && '/bin/monolit' hook session 2>> .monolit/sync.log"
+        );
+        let group = entry(&text, &session);
+        assert!(is_ours(&group["hooks"][0]) && is_ours(&group["hooks"][1]));
+        assert!(group["hooks"][1].get("async").is_none());
     }
 }

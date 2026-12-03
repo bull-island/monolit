@@ -49,6 +49,7 @@ existing top-level git repo is kept; otherwise one is created. Inside a clone,
 | `init` | Create `monolit.toml` here, adopting clones already present. |
 | `add <url> [--name N] [--branch B]` | Register a repo. |
 | `sync [repo...] [--rebase] [--no-map] [--commit]` | Clone or fetch every repo, or only those named, fast-forward what is safe, write the lock, refresh the map. |
+| `next` | What needs attention now, most urgent first, each with its command. Nothing when all is well. |
 | `status [--verbose]` | Each repo's branch, distance from upstream and what needs attention. No fetch. |
 | `snapshot` | Save every repo's uncommitted and untracked work under `.monolit/snapshots/`. |
 | `snapshot list [repo]` / `show <repo> <id>` / `restore <repo> <id>` | List snapshots, print one's patch, or put one back into a clean checkout. |
@@ -93,9 +94,10 @@ agent (default: every 60 minutes) that snapshots uncommitted work (below), then
 runs the plain safe sync, and logs to `.monolit/sync.log`. It fails rather than wait on a credential prompt, so a
 repo needing one shows as `FAILED` in the log. macOS only.
 
-**On session start.** `monolit hook install` adds an async `SessionStart` hook
-to `.claude/settings.json`, leaving other settings alone. Same snapshot, same
-sync, same log.
+**On session start.** `monolit hook install` adds a `SessionStart` hook to
+`.claude/settings.json`, leaving other settings alone. It runs the same
+snapshot and sync in the background, with the same log, and puts the output of
+`monolit next` (below) in front of the session.
 
 **After every Claude turn.** `monolit hook install --test` also adds a `Stop`
 hook that runs `monolit test --quiet` when Claude finishes a turn. A new failure
@@ -105,6 +107,57 @@ never held in a turn it cannot finish. Passing states are cached, so a turn
 that changed nothing costs no test time.
 
 All of these run the `monolit` binary that installed them; reinstall if it moves.
+
+## What to do next
+
+`monolit next` reads what `status` reads and prints at most eight lines, most
+urgent first, each ending in the command that deals with it:
+
+```
+1 guarded word in what backend would gain: `monolit guard` lists them, to take out before committing
+backend and frontend: uncommitted work with no snapshot in the last hour: `monolit snapshot`
+frontend: 6 behind origin/main with 3 files changed on both sides: `monolit status --verbose` lists them, to look at before rebasing
+```
+
+It prints nothing, and exits zero, when all is well. In order, it reports:
+guarded words in a diff; a background check that is running or has failed;
+uncommitted work with no snapshot from the last hour; in prototype mode, work
+outside any unit; a copy that differs from the file it is copied from
+(artifacts with a `command` are not run to find out); a checkout that is behind
+with files changed on both sides; in prototype mode, extra worktrees and
+branches; a check confirmed against an older CI setup; repos not yet cloned.
+
+`monolit hook install` makes every new or resumed Claude Code session open on
+this output, after taking a snapshot: at most eight lines, once per session,
+and none at all when there is nothing to do.
+
+**Each command says what comes next.** Guidance an agent has to remember goes
+unused; a hint in the output of the command it just ran gets read. So:
+
+| After | The output points to |
+|---|---|
+| `init` | `add <git-url>`, then `sync` |
+| `add` | `sync <name>` |
+| `sync`, a branch that is behind | `sync --rebase` |
+| `sync`, a repo that failed | `sync <repo>` |
+| `status` | `status --verbose`, `snapshot`, `guard`, `unit start`, `check --explain`, as each applies |
+| `find`, nothing found | `refs <name>` |
+| `test`, a consumer of an artifact | `artifact update` |
+| `check`, no check configured | `check --explain <repo>` |
+| `check --explain` | `check --accept` or `check --confirm` |
+| `artifact check`, a stale copy | `artifact update`, or `artifact update --force` to rerun an `after` command |
+| `snapshot`, `snapshot list` | `snapshot restore`, `snapshot show` |
+| `snapshot restore`, refused | the `git apply` and `tar` commands to do it by hand |
+| `unit start` | `unit done` |
+| `unit done` | `unit list`, `unit log` |
+| `feature start` | `feature pr <name>` |
+| `feature finish` | `sync` |
+| `link` | `unlink` |
+| `schedule install` | `schedule status` |
+| `timings`, nothing timed | `check`, `test` |
+| a refused branch or worktree in prototype mode | `unit start <name>` |
+
+`monolit --help` ends with a short list of when to reach for which command.
 
 ## Status
 
@@ -480,8 +533,11 @@ monolit feature finish orders-v2     # after merging
 
 Every sync writes three layers, so an agent pays only for what it needs:
 
-1. **Index** in the top-level `CLAUDE.md`: one row per repo. Always in
-   context. Text outside the generated block is left alone.
+1. **Index** in the top-level `CLAUDE.md`: one row per repo, how the repos
+   connect, and three lines, each tied to the moment it applies (before
+   creating a branch, before ending a turn, after adding a repo). Always in
+   context, so it is kept small; the rest is in `monolit --help`. Text outside
+   the generated block is left alone.
 2. **Repo maps** in `.claude/rules/monolit-<repo>.md`, loaded only when the
    agent works in that repo: its stack, commands and connections.
 3. **Symbol index** in `.monolit/cache/`, queried with `monolit find`.

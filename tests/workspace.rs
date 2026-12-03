@@ -1870,6 +1870,127 @@ frontend  uncommitted changes  echo frontend-ok
     assert!(stderr_of(&output).contains("nowhere is not a repo in this workspace"));
 }
 
+// ---- next ----
+
+#[test]
+fn the_generated_block_is_the_table_the_connections_and_three_lines() {
+    let fixture = Fixture::synced();
+    let block = fixture.read("CLAUDE.md");
+    let bullets: Vec<&str> = block
+        .lines()
+        .filter(|line| line.starts_with("- "))
+        .collect();
+    assert_eq!(
+        bullets[1..],
+        [
+            "- Before creating a branch or worktree: this workspace is in production mode: branches and worktrees are fine; a change that spans repos is a feature (`monolit feature start <name> <repo>...`).",
+            "- Before ending a turn that changed code: run `monolit check`, then `monolit test`; they run only what the change reaches and skip what already passed.",
+            "- After cloning or adding a repo, and whenever unsure what needs doing: run `monolit next`; `monolit --help` lists the rest.",
+        ],
+        "{block}"
+    );
+    assert!(
+        bullets[0].starts_with("- `backend/` uses `shared-lib/`"),
+        "{block}"
+    );
+    assert!(
+        block.len() < 1_700,
+        "the block is {} bytes:\n{block}",
+        block.len()
+    );
+    // What it no longer says on every turn is one command away.
+    let help = monolit(&fixture.ws, &["--help"]);
+    for moved in [
+        "monolit find <name>",
+        "monolit refs <name>",
+        "monolit deps --suggest",
+    ] {
+        assert!(!block.contains(moved), "{block}");
+        assert!(help.contains(moved), "{help}");
+    }
+}
+
+#[test]
+fn next_says_what_to_do_most_urgent_first_and_nothing_when_all_is_well() {
+    let fixture = Fixture::synced();
+    let now = 1_800_000_000;
+    assert_eq!(monolit_at(&fixture.ws, now, &["next"]), "");
+
+    // A session opens on it: nothing at all while there is nothing to do.
+    monolit(&fixture.ws, &["hook", "install"]);
+    let settings = hook_settings(&fixture);
+    let handlers = settings["hooks"]["SessionStart"][0]["hooks"]
+        .as_array()
+        .unwrap();
+    let session = handlers[1]["command"].as_str().unwrap();
+    assert!(
+        session.ends_with(" hook session 2>> .monolit/sync.log"),
+        "{session}"
+    );
+    assert!(
+        handlers[1].get("async").is_none(),
+        "its output is for the session to read"
+    );
+    let opened = run_hook(session);
+    assert!(opened.status.success());
+    assert!(
+        opened.stdout.is_empty() && opened.stderr.is_empty(),
+        "{opened:?}"
+    );
+
+    // A guarded word, unsaved work, no unit, stale copies, a likely conflict, a stray
+    // branch and a repo that was never cloned.
+    monolit(&fixture.ws, &["mode", "prototype"]);
+    fixture.declare_artifact("path = \"README.md\"");
+    append(
+        &fixture.clone_dir("backend").join("README.md"),
+        "\nRun monolit sync first.\n",
+    );
+    append(
+        &fixture.clone_dir("frontend").join("README.md"),
+        "local edit\n",
+    );
+    fixture.push_upstream("frontend", "README.md", "# frontend\n\nUpstream edit.\n");
+    git(&fixture.clone_dir("shared-lib"), &["branch", "spike"]);
+    monolit(
+        &fixture.ws,
+        &["add", &fixture.url("backend"), "--name", "later"],
+    );
+    monolit_at(&fixture.ws, now, &["sync", "frontend"]);
+
+    let unsaved = "backend and frontend: uncommitted work with no snapshot in the last hour: `monolit snapshot`\n";
+    let expected = format!(
+        "\
+1 guarded word in what backend would gain: `monolit guard` lists them, to take out before committing
+{unsaved}\
+no unit open, and 2 repos hold uncommitted work; `monolit unit start <name>` opens one
+frontend/openapi.json and py-client/openapi.json out of date with the file they are copied from: `monolit artifact update`
+frontend: 1 behind origin/main with 1 file changed on both sides: `monolit status --verbose` lists them, to look at before rebasing
+shared-lib: 1 extra local branch in prototype mode: `monolit status --verbose` names them
+later not cloned: `monolit sync later`
+"
+    );
+    assert_eq!(monolit_at(&fixture.ws, now, &["next"]), expected);
+
+    // The session hook saves the work first, so it has one thing fewer to say.
+    let opened = run_hook(session);
+    assert_eq!(
+        String::from_utf8_lossy(&opened.stdout),
+        expected.replace(unsaved, "")
+    );
+    assert_eq!(snapshot_ids(&fixture, "backend").len(), 1);
+
+    // Each line goes when its cause does.
+    monolit(&fixture.ws, &["artifact", "update"]);
+    let output = monolit(&fixture.ws, &["next"]);
+    assert!(!output.contains("artifact"), "{output}");
+    // The copies took backend's guarded word with them, and that is said too.
+    assert!(
+        output.starts_with("3 guarded words in what backend, frontend and py-client would gain: "),
+        "{output}"
+    );
+}
+
 // ---- modes ----
 
 /// Run a hook command as Claude Code does before a tool call: the call, as JSON, on stdin.
@@ -1930,8 +2051,8 @@ the hook that refuses new branches and worktrees is installed in .claude/setting
     assert_eq!(
         changed,
         [(
-            "- This workspace is in production mode: branches and worktrees are fine; a change that spans repos is a feature (`monolit feature start <name> <repo>...`).",
-            "- This workspace is in prototype mode: one branch per repo and nothing committed: do not create branches or worktrees; mark off each piece of work with `monolit unit start <name>` and `monolit unit done`."
+            "- Before creating a branch or worktree: this workspace is in production mode: branches and worktrees are fine; a change that spans repos is a feature (`monolit feature start <name> <repo>...`).",
+            "- Before creating a branch or worktree: this workspace is in prototype mode: one branch per repo and nothing committed: do not create branches or worktrees; mark off each piece of work with `monolit unit start <name>` and `monolit unit done`."
         )]
     );
 
@@ -2993,7 +3114,7 @@ fn hook_install_adds_an_async_session_start_sync_and_remove_takes_it_out() {
     assert_eq!(groups.len(), 1, "{settings}");
     assert_eq!(groups[0]["matcher"], "startup|resume");
     let handlers = groups[0]["hooks"].as_array().unwrap();
-    assert_eq!(handlers.len(), 1);
+    assert_eq!(handlers.len(), 2);
     assert_eq!(handlers[0]["type"], "command");
     assert_eq!(handlers[0]["async"], true);
     let command = handlers[0]["command"].as_str().unwrap();

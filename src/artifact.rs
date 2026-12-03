@@ -166,6 +166,28 @@ fn run_after(ws: &Workspace, copy: &str, command: &str) -> Result<Option<(String
     Ok(Some((result, printed)))
 }
 
+/// Copies that differ from the file they are copied from. Only artifacts
+/// that are a file are looked at: comparing one is a read, where producing a
+/// generated artifact runs its command. For telling without being asked.
+pub fn stale_file_copies(ws: &Workspace) -> Vec<String> {
+    let mut stale = Vec::new();
+    for artifact in &ws.manifest.artifacts {
+        let Some(path) = &artifact.path else {
+            continue;
+        };
+        // A source that is not there yet is `artifact check`'s to explain.
+        let Ok(source) = fs::read(ws.root.join(&artifact.from).join(path)) else {
+            continue;
+        };
+        for copy in &artifact.copies {
+            if fs::read(ws.root.join(copy)).ok().as_ref() != Some(&source) {
+                stale.push(copy.clone());
+            }
+        }
+    }
+    stale
+}
+
 /// The first line of an error, cut to fit a table row.
 fn short_reason(error: &str) -> String {
     let line = error.lines().next().unwrap_or_default().trim();

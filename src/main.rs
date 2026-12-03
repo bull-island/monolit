@@ -17,6 +17,7 @@ mod links;
 mod manifest;
 mod map;
 mod mode;
+mod next;
 mod refs;
 mod schedule;
 mod snapshot;
@@ -36,11 +37,31 @@ use clap::{Parser, Subcommand};
 
 use crate::manifest::Workspace;
 
+/// What the generated `CLAUDE.md` block used to spell out on every turn. Here
+/// it costs nothing until someone asks.
+const WHEN_TO_USE: &str = "\
+When to reach for what:
+  monolit next              what needs attention now, most urgent first
+  monolit status            each repo's branch, distance from upstream and state; no fetch
+  monolit sync              update every repo and the map; `sync <repo>` touches only that one
+  monolit check             after changing code: each changed repo's own format, lint and type checks
+  monolit test              after changing code: the tests of the repos the change reaches, and of
+                            those that depend on them; `--quiet` prints only what failed
+  monolit find <name>       where a definition is, in any repo, without searching the source
+  monolit refs <name>       before changing or removing a definition: every use of the name
+  monolit deps              which repo takes which package from which other repo
+  monolit deps --suggest    dependency clean-ups; present them as suggestions, do not act unasked
+  monolit feature status    before continuing a feature; read its brief, features/<branch>.md, first
+
+Each repo's stack, commands and connections are in .claude/rules/monolit-<repo>.md, which
+loads by itself when you work on that repo's files.";
+
 #[derive(Parser)]
 #[command(
     name = "monolit",
     version,
-    about = "Work across many git repositories as if they were one."
+    about = "Work across many git repositories as if they were one.",
+    after_help = WHEN_TO_USE
 )]
 struct Cli {
     #[command(subcommand)]
@@ -83,6 +104,8 @@ enum Command {
         #[arg(long)]
         verbose: bool,
     },
+    /// Print what needs attention now, most urgent first, each with its command; nothing when all is well
+    Next,
     /// List the guarded words (by default this tool's own name) in the lines a repo would gain
     Guard,
     /// Save every repo's uncommitted and untracked work under .monolit/snapshots/
@@ -266,6 +289,9 @@ enum HookCommand {
     /// What a background check runs: one repo's check, to completion
     #[command(hide = true)]
     BackgroundCheck { repo: String },
+    /// What a session starts on: a snapshot, then `next`
+    #[command(hide = true)]
+    Session,
     /// What prototype mode's hook runs: refuse a tool call that creates a branch or worktree
     #[command(hide = true)]
     BranchGuard,
@@ -376,6 +402,13 @@ fn run(command: Command) -> Result<ExitCode> {
                 }
                 HookCommand::Verify => return check::hook(&ws),
                 HookCommand::BranchGuard => return mode::branch_guard(&ws),
+                HookCommand::Session => {
+                    // Saved first, so `next` does not ask for the snapshot this hook takes.
+                    if let Err(error) = snapshot::take(&ws, &kept_snapshots(&ws)) {
+                        eprintln!("snapshot: FAILED: {error:#}");
+                    }
+                    next::next(&ws)?;
+                }
                 HookCommand::BackgroundCheck { repo } => check::background(&ws, &repo)?,
                 HookCommand::Remove => hook::remove(&ws)?,
                 HookCommand::Guard => return guard::hook(&ws),
@@ -438,6 +471,7 @@ fn run(command: Command) -> Result<ExitCode> {
             }
         }
         Command::Status { verbose } => status::status(&Workspace::discover()?, verbose)?,
+        Command::Next => next::next(&Workspace::discover()?)?,
         Command::Guard if !guard::guard(&Workspace::discover()?)? => {
             return Ok(ExitCode::FAILURE);
         }

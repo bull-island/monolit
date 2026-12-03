@@ -84,6 +84,11 @@ pub fn sync(ws: &Workspace, rebase: bool, only: &[String]) -> Result<bool> {
     if let Some(change) = ide_change {
         println!("{change}");
     }
+    if !all_ok {
+        println!(
+            "a repo that FAILED keeps the commit it was last locked at; `monolit sync <repo>` tries it again"
+        );
+    }
     Ok(all_ok)
 }
 
