@@ -22,14 +22,19 @@ If `cargo` is not found, run `source "$HOME/.cargo/env"` first.
 - `src/main.rs` CLI definitions and dispatch
 - `src/manifest.rs` `monolit.toml`, `monolit.lock`, ignore files
 - `src/git.rs` wrappers over the `git` command line
-- `src/sync.rs` `sync` and `status`
+- `src/sync.rs` `sync`
 - `src/schedule.rs` `schedule ...`: the launchd agent that runs `sync` on a timer
-- `src/hook.rs` `hook ...`: the Claude Code session-start hook that runs `sync` in the background
+- `src/hook.rs` `hook ...`: the Claude Code hooks: snapshot and sync at session start, checks after a turn
 - `src/symbols.rs`, `src/detect.rs`, `src/map.rs` the code map and `find`
 - `src/suggest.rs` `deps --suggest`: dependency clean-ups worth proposing
 - `src/refs.rs` `refs`: uses of a name across repos, by `git grep`
 - `src/forge.rs`, `src/feature.rs` pull requests through `gh`, and `feature ...`
-- `src/testing.rs` `test`: which repos a local change reaches, and running their tests
+- `src/testing.rs` `test`: which repos a local change reaches, and running their tests; the runner `check` shares
+- `src/check.rs`, `src/timings.rs` `check` (also in the background) and `timings`
+- `src/snapshot.rs`, `src/unit.rs` `snapshot ...` and `unit ...`: copies of uncommitted work, and the log built on them
+- `src/status.rs` `status`: what each clone needs attention for
+- `src/guard.rs` `guard`: words that must not get into a managed repo
+- `src/ide.rs` IntelliJ's git roots
 - `src/links.rs`, `src/artifact.rs` `deps`, `link`, `unlink`, `artifact ...`
 - `fixtures/` four small repos the tests clone; `tests/fake_gh.py` stands in for `gh`
 - `bench/` measures the map with headless Claude Code runs

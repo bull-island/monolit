@@ -7,8 +7,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -17,22 +18,58 @@ use crate::detect;
 use crate::git::{self, Tree, git};
 use crate::links::{self, Ecosystem};
 use crate::manifest::Workspace;
+use crate::snapshot;
 use crate::sync::print_table;
+use crate::timings;
 
-/// The record of past runs, relative to the workspace root.
-const RECORD: &str = ".monolit/tested.json";
-/// Where a quiet run keeps each repo's full test output.
-const LOGS: &str = ".monolit/test-logs";
 /// How much of a failing repo's output a quiet run prints.
 const FAILURE_TAIL_LINES: usize = 40;
 
+/// What a repo's command is for. Tests and checks are run, logged, timed and
+/// skipped the same way, and kept apart on disk.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    Test,
+    Check,
+}
+
+impl Kind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Test => "test",
+            Kind::Check => "check",
+        }
+    }
+
+    /// The record of past runs, relative to the workspace root.
+    fn record(self) -> &'static str {
+        match self {
+            Kind::Test => ".monolit/tested.json",
+            Kind::Check => ".monolit/checked.json",
+        }
+    }
+
+    /// Where a quiet run keeps each repo's full output.
+    fn logs(self) -> &'static str {
+        match self {
+            Kind::Test => ".monolit/test-logs",
+            Kind::Check => ".monolit/check-logs",
+        }
+    }
+
+    /// Where a quiet run keeps one repo's full output.
+    pub fn log(self, ws: &Workspace, repo: &str) -> PathBuf {
+        ws.root.join(self.logs()).join(format!("{repo}.log"))
+    }
+}
+
 /// Each repo's fingerprint at its last passing run, and at its last failing one.
 #[derive(Default, Serialize, Deserialize)]
-struct Record {
+pub struct Record {
     #[serde(default)]
-    passed: BTreeMap<String, String>,
+    pub passed: BTreeMap<String, String>,
     #[serde(default)]
-    failed: BTreeMap<String, String>,
+    pub failed: BTreeMap<String, String>,
 }
 
 #[derive(Default)]
@@ -56,20 +93,48 @@ pub enum Outcome {
     FailedAsBefore,
 }
 
-struct Step<'a> {
-    repo: &'a str,
-    why: String,
-    command: Option<String>,
+pub struct Step<'a> {
+    pub repo: &'a str,
+    pub why: String,
+    /// What to run; `None` when there is nothing to.
+    pub command: Option<String>,
+    /// The command as the manifest has it. It names the run in tables and in
+    /// the timings, where a command that differs only in the files it was
+    /// handed is still the same command.
+    pub shown: Option<String>,
+    /// What the plan and the result table say when there is nothing to run.
+    pub planned_as: &'static str,
+    pub skipped_as: &'static str,
     /// Identifies everything the result depends on; see `fingerprint`.
-    fingerprint: String,
-    /// The tests already passed with this fingerprint, so they need not run.
-    passed_before: bool,
-    /// The tests already failed with this fingerprint, and rerunning was not asked for.
-    failed_before: bool,
+    pub fingerprint: String,
+    /// The command already passed with this fingerprint, so it need not run.
+    pub passed_before: bool,
+    /// The command already failed with this fingerprint, and rerunning was not asked for.
+    pub failed_before: bool,
     /// Source directories of local producers to put on `PYTHONPATH`, relative
     /// to the workspace root. Entries there come before installed packages, so
     /// a Python consumer imports the sibling clone without anything being installed.
-    python_path: Vec<String>,
+    pub python_path: Vec<String>,
+}
+
+impl Step<'_> {
+    /// What the plan says will run.
+    pub fn runs(&self) -> &str {
+        match &self.shown {
+            Some(_) if self.passed_before => "nothing: passed already in this state",
+            Some(command) => command,
+            None => self.planned_as,
+        }
+    }
+
+    /// How long the run is expected to take, from the command's own history.
+    pub fn expected(&self, ws: &Workspace, kind: Kind) -> String {
+        self.shown
+            .as_deref()
+            .filter(|_| !self.passed_before && self.command.is_some())
+            .and_then(|command| timings::typical(ws, self.repo, kind, command))
+            .map_or("-".to_string(), |(_, median)| timings::duration(median))
+    }
 }
 
 /// Test the repos with local changes, or `seeds` when given, and every repo
@@ -145,7 +210,7 @@ pub fn test(ws: &Workspace, seeds: &[String], options: &Options) -> Result<Outco
     }
 
     let linked = needs_link || links::is_linked(ws);
-    let mut record = read_record(ws);
+    let mut record = read_record(ws, Kind::Test);
     let mut states = BTreeMap::new();
     let mut steps = Vec::new();
     for repo in &order {
@@ -180,26 +245,18 @@ pub fn test(ws: &Workspace, seeds: &[String], options: &Options) -> Result<Outco
         steps.push(Step {
             repo,
             why,
+            shown: command.clone(),
             command,
+            planned_as: "-",
+            skipped_as: "skipped",
             fingerprint,
             passed_before,
             failed_before,
             python_path,
         });
     }
-    let rows: Vec<[String; 3]> = steps
-        .iter()
-        .map(|step| {
-            let runs = match &step.command {
-                Some(_) if step.passed_before => "nothing: passed already in this state",
-                Some(command) => command,
-                None => "-",
-            };
-            [step.repo.to_string(), step.why.clone(), runs.to_string()]
-        })
-        .collect();
     if !options.quiet {
-        print_table(["repo", "why", "runs"], &rows);
+        print_plan(ws, Kind::Test, &steps, options.dry_run);
     }
     let anything_to_run = steps
         .iter()
@@ -224,15 +281,56 @@ pub fn test(ws: &Workspace, seeds: &[String], options: &Options) -> Result<Outco
         println!();
         links::link(ws)?;
     }
-    let results = run(ws, &steps, options.quiet);
+    let results = run(ws, Kind::Test, &steps, options.quiet);
     if link_for_run && options.quiet {
         links::remove_link_config(ws)?;
     } else if link_for_run {
         links::unlink(ws)?;
     }
-    let results = results?;
+    conclude(ws, Kind::Test, &steps, &results?, &mut record)
+}
+
+/// Print which repos would run what, and why. A dry run also says how long
+/// each is expected to take, going by the command's earlier runs.
+pub fn print_plan(ws: &Workspace, kind: Kind, steps: &[Step], dry_run: bool) {
+    if dry_run {
+        let rows: Vec<[String; 4]> = steps
+            .iter()
+            .map(|step| {
+                [
+                    step.repo.to_string(),
+                    step.why.clone(),
+                    step.runs().to_string(),
+                    step.expected(ws, kind),
+                ]
+            })
+            .collect();
+        print_table(["repo", "why", "runs", "expected"], &rows);
+    } else {
+        let rows: Vec<[String; 3]> = steps
+            .iter()
+            .map(|step| {
+                [
+                    step.repo.to_string(),
+                    step.why.clone(),
+                    step.runs().to_string(),
+                ]
+            })
+            .collect();
+        print_table(["repo", "why", "runs"], &rows);
+    }
+}
+
+/// Record how each step went, print the results, and say how the run ended.
+pub fn conclude(
+    ws: &Workspace,
+    kind: Kind,
+    steps: &[Step],
+    results: &[[String; 2]],
+    record: &mut Record,
+) -> Result<Outcome> {
     let mut outcome = Outcome::Passed;
-    for (step, [_, result]) in steps.iter().zip(&results) {
+    for (step, [_, result]) in steps.iter().zip(results) {
         let (repo, fingerprint) = (step.repo.to_string(), step.fingerprint.clone());
         if result == "passed" {
             record.failed.remove(&repo);
@@ -247,14 +345,14 @@ pub fn test(ws: &Workspace, seeds: &[String], options: &Options) -> Result<Outco
             outcome = Outcome::Failed;
         }
     }
-    write_record(ws, &record)?;
+    write_record(ws, kind, record)?;
     println!();
-    print_table(["repo", "result"], &results);
+    print_table(["repo", "result"], results);
     Ok(outcome)
 }
 
 /// Repos whose checkout differs from upstream, with what differs.
-fn local_changes(ws: &Workspace) -> Result<BTreeMap<String, String>> {
+pub fn local_changes(ws: &Workspace) -> Result<BTreeMap<String, String>> {
     let lock = ws.lock()?;
     let mut changed = BTreeMap::new();
     for name in ws.manifest.repos.keys() {
@@ -311,7 +409,7 @@ fn downstream<'a>(
 }
 
 /// The repo's test command: the manifest's `test`, else what its build files imply.
-fn test_command(ws: &Workspace, repo: &str) -> Result<Option<String>> {
+pub fn test_command(ws: &Workspace, repo: &str) -> Result<Option<String>> {
     let dir = ws.root.join(repo);
     if !git::is_repo(&dir) {
         bail!("{repo} is not cloned; run `monolit sync`");
@@ -324,16 +422,16 @@ fn test_command(ws: &Workspace, repo: &str) -> Result<Option<String>> {
     Ok(detect::detect(&mut tree, repo, spec).test)
 }
 
-fn read_record(ws: &Workspace) -> Record {
+pub fn read_record(ws: &Workspace, kind: Kind) -> Record {
     // A missing or damaged record only costs a rerun.
-    fs::read_to_string(ws.root.join(RECORD))
+    fs::read_to_string(ws.root.join(kind.record()))
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default()
 }
 
-fn write_record(ws: &Workspace, record: &Record) -> Result<()> {
-    let path = ws.root.join(RECORD);
+fn write_record(ws: &Workspace, kind: Kind, record: &Record) -> Result<()> {
+    let path = ws.root.join(kind.record());
     fs::create_dir_all(ws.root.join(".monolit"))?;
     fs::write(&path, serde_json::to_string_pretty(record)? + "\n")
         .with_context(|| format!("cannot write {}", path.display()))
@@ -368,7 +466,7 @@ fn fingerprint<'a>(
 /// The content of a checkout: its commit, plus what differs from that commit
 /// in the working tree. Git-ignored files, such as build output, do not count.
 /// Nothing is written to the repo.
-fn state(dir: &Path) -> Result<String> {
+pub fn state(dir: &Path) -> Result<String> {
     if !git::is_repo(dir) {
         return Ok("not cloned".to_string());
     }
@@ -400,7 +498,7 @@ fn state(dir: &Path) -> Result<String> {
 }
 
 /// Git's hash of `text`, so the digest is stable across versions of monolit.
-fn digest(dir: &Path, text: &str) -> Result<String> {
+pub fn digest(dir: &Path, text: &str) -> Result<String> {
     let mut child = Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -443,12 +541,13 @@ fn python_path_value(ws: &Workspace, dirs: &[String]) -> Result<std::ffi::OsStri
 /// Run each step's command in its repo. One failing does not stop the rest.
 /// A quiet run sends each command's output to a log file and prints only the
 /// end of what failed, so a passing run costs a reader almost nothing.
-fn run(ws: &Workspace, steps: &[Step], quiet: bool) -> Result<Vec<[String; 2]>> {
+pub fn run(ws: &Workspace, kind: Kind, steps: &[Step], quiet: bool) -> Result<Vec<[String; 2]>> {
     let mut results = Vec::new();
     for step in steps {
         let repo = step.repo;
+        let shown = step.shown.as_deref().unwrap_or_default();
         let result = match &step.command {
-            None => "skipped".to_string(),
+            None => step.skipped_as.to_string(),
             Some(_) if step.passed_before => "passed already in this state".to_string(),
             Some(_) if step.failed_before => "FAILED already in this state".to_string(),
             Some(command) => {
@@ -457,25 +556,30 @@ fn run(ws: &Workspace, steps: &[Step], quiet: bool) -> Result<Vec<[String; 2]>> 
                 if !step.python_path.is_empty() {
                     shell.env("PYTHONPATH", python_path_value(ws, &step.python_path)?);
                 }
-                let log = ws.root.join(LOGS).join(format!("{repo}.log"));
+                let log = kind.log(ws, repo);
                 if quiet {
-                    fs::create_dir_all(ws.root.join(LOGS))?;
+                    fs::create_dir_all(ws.root.join(kind.logs()))?;
                     let file = fs::File::create(&log)
                         .with_context(|| format!("cannot write {}", log.display()))?;
                     shell.stdout(file.try_clone()?).stderr(file);
                 } else {
-                    println!("\n== {repo}: {command} ==");
+                    println!("\n== {repo}: {shown} ==");
                 }
+                // Timed here and nowhere else, so every real run is counted
+                // and a skipped one never is.
+                let (started, clock) = (snapshot::now(), Instant::now());
                 let status = shell
                     .status()
                     .with_context(|| format!("cannot run {command:?} in {repo}"))?;
+                let seconds = clock.elapsed().as_secs_f64();
                 let result = match status.code() {
                     Some(0) => "passed".to_string(),
                     Some(code) => format!("FAILED (exit {code})"),
                     None => "FAILED (killed by a signal)".to_string(),
                 };
+                timings::append(ws, repo, kind, shown, started, seconds, result == "passed")?;
                 if quiet && result != "passed" {
-                    print_failure_tail(repo, command, &log);
+                    print_failure_tail(repo, shown, &log);
                 }
                 result
             }
@@ -485,7 +589,7 @@ fn run(ws: &Workspace, steps: &[Step], quiet: bool) -> Result<Vec<[String; 2]>> 
     Ok(results)
 }
 
-fn print_failure_tail(repo: &str, command: &str, log: &Path) {
+pub fn print_failure_tail(repo: &str, command: &str, log: &Path) {
     let output = fs::read(log).unwrap_or_default();
     let output = String::from_utf8_lossy(&output);
     let lines: Vec<&str> = output.lines().collect();

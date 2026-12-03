@@ -5,6 +5,7 @@
 //! synced at (`monolit.lock`), and a generated code map for coding agents.
 
 mod artifact;
+mod check;
 mod detect;
 mod feature;
 mod forge;
@@ -23,6 +24,7 @@ mod suggest;
 mod symbols;
 mod sync;
 mod testing;
+mod timings;
 mod unit;
 
 use std::collections::BTreeSet;
@@ -143,6 +145,35 @@ enum Command {
         /// Treat these repos as changed instead of looking for local changes
         repos: Vec<String>,
     },
+    /// Run each repo's own format, lint and type-check command, for the repos with local changes
+    Check {
+        /// Show which repos would be checked, and how long each is expected to take
+        #[arg(long)]
+        dry_run: bool,
+        /// Run checks even where they already passed in the repo's current state
+        #[arg(long)]
+        force: bool,
+        /// Keep check output in .monolit/check-logs/ and print only the end of what failed
+        #[arg(long)]
+        quiet: bool,
+        /// Show each check beside what the repo's CI, pre-commit hooks and task runner declare
+        #[arg(long, conflicts_with_all = ["confirm", "accept", "dry_run", "force", "quiet"])]
+        explain: bool,
+        /// Record that the named repos' checks cover what those repos declare
+        #[arg(long, conflicts_with_all = ["accept", "dry_run", "force", "quiet"])]
+        confirm: bool,
+        /// Write the check suggested for the named repos into monolit.toml
+        #[arg(long, conflicts_with_all = ["dry_run", "force", "quiet"])]
+        accept: bool,
+        /// Check these repos instead of those with local changes
+        repos: Vec<String>,
+    },
+    /// Show how long each repo's checks and tests take, from the runs monolit made
+    Timings {
+        /// Print the rows as JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Generated files that one repo produces and others keep copies of
     Artifact {
         #[command(subcommand)]
@@ -213,12 +244,21 @@ enum HookCommand {
         /// Also run `monolit guard` whenever Claude finishes a turn, and fail the turn on any hit
         #[arg(long)]
         guard: bool,
+        /// Also run `monolit check` for the repos Claude changed whenever it finishes a turn
+        #[arg(long)]
+        check: bool,
     },
     /// Remove only the entries monolit added
     Remove,
     /// What the after-turn guard runs: block the stop while a guarded word is in a diff
     #[command(hide = true)]
     Guard,
+    /// What the after-turn check runs: check now, or in the background where that is slow
+    #[command(hide = true)]
+    Verify,
+    /// What a background check runs: one repo's check, to completion
+    #[command(hide = true)]
+    BackgroundCheck { repo: String },
     /// What the after-turn hook runs: test quietly, and block the stop on a new failure
     #[command(hide = true)]
     Check,
@@ -321,9 +361,11 @@ fn run(command: Command) -> Result<ExitCode> {
         Command::Hook { command } => {
             let ws = Workspace::discover()?;
             match command {
-                HookCommand::Install { test, guard } => {
-                    hook::install(&ws, &hook::Install { test, guard })?
+                HookCommand::Install { test, guard, check } => {
+                    hook::install(&ws, &hook::Install { test, guard, check })?
                 }
+                HookCommand::Verify => return check::hook(&ws),
+                HookCommand::BackgroundCheck { repo } => check::background(&ws, &repo)?,
                 HookCommand::Remove => hook::remove(&ws)?,
                 HookCommand::Guard => return guard::hook(&ws),
                 HookCommand::Check => return hook::check(&ws),
@@ -407,6 +449,35 @@ fn run(command: Command) -> Result<ExitCode> {
                 return Ok(ExitCode::FAILURE);
             }
         }
+        Command::Check {
+            dry_run,
+            force,
+            quiet,
+            explain,
+            confirm,
+            accept,
+            repos,
+        } => {
+            let ws = Workspace::discover()?;
+            if explain {
+                check::explain(&ws, &repos)?;
+            } else if confirm {
+                check::confirm(&ws, &repos)?;
+            } else if accept {
+                check::accept(&ws, &repos)?;
+            } else {
+                let options = check::Options {
+                    dry_run,
+                    force,
+                    quiet,
+                    skip_known_failures: false,
+                };
+                if check::check(&ws, &repos, &options)? != testing::Outcome::Passed {
+                    return Ok(ExitCode::FAILURE);
+                }
+            }
+        }
+        Command::Timings { json } => timings::timings(&Workspace::discover()?, json)?,
         Command::Artifact { command } => {
             let ws = Workspace::discover()?;
             // Failing lets scripts and agents treat a stale copy, or an artifact

@@ -56,12 +56,15 @@ existing top-level git repo is kept; otherwise one is created. Inside a clone,
 | `unit list` / `log` | Every unit with its files, marking those more than one unit touched; `log` prints a Markdown table. |
 | `guard` | The guarded words (by default `monolit`) in the lines a repo would gain. Fails if there are any. |
 | `schedule install [--every MIN]` / `status` / `remove` | Snapshot and sync on a timer in the background (macOS). |
-| `hook install [--test] [--guard]` / `remove` | Snapshot and sync when a Claude Code session starts; with `--test`, test after every turn; with `--guard`, run `guard` after every turn. |
+| `hook install [--test] [--check] [--guard]` / `remove` | Snapshot and sync when a Claude Code session starts; with `--test`, `--check` or `--guard`, run that after every turn. |
 | `map` | Regenerate the code map from the lock. |
 | `find <name>` | File, line and signature of matching definitions, across all repos, including local branches and uncommitted work. |
 | `refs <name>` | Every use of a name across all repos, counted per repo. Whole-word text search of the working trees. |
 | `deps [--suggest]` | Which repos depend on which, and how far each git pin is behind. `--suggest` lists what could be tidied. |
 | `test [--dry-run] [--force] [--quiet] [repo...]` | Test the repos a local change can reach, skipping what already passed. |
+| `check [--dry-run] [--force] [--quiet] [repo...]` | Run each changed repo's own format, lint and type-check command, skipping what already passed. |
+| `check --explain [repo...]` / `--accept <repo>` / `--confirm <repo>` | Set a check beside what the repo's CI declares; take up a suggested check; record that a check has been compared. |
+| `timings [--json]` | How long each repo's checks and tests take, from the runs monolit made. |
 | `link` / `unlink` | Make Rust consumers build against the sibling clones, and undo it. |
 | `artifact check` / `update [--force]` | Compare, or regenerate, copies of files one repo generates for others. |
 | `feature start <name> <repo>...` | Branch those repos and write a brief at `features/<name>.md`. |
@@ -320,6 +323,93 @@ monolit test --quiet       # print only the end of what failed
   producers' source directories go on `PYTHONPATH`, which covers pure-Python
   code only. npm: not yet; such consumers are listed.
 
+## Checks, and how long things take
+
+A repo's check is its own format, lint and type-check sequence, as one shell
+command run from the repo's root:
+
+```toml
+[repos.backend]
+url = "git@github.com:acme/backend.git"
+check = "task lint"
+
+[repos.frontend]
+url = "git@github.com:acme/frontend.git"
+check = "npx eslint {files} && npx tsc --noEmit"
+```
+
+```sh
+monolit check              # every repo with local changes
+monolit check backend      # the named repos, changed or not
+monolit check --dry-run    # what would run, and how long each is expected to take
+monolit check --quiet      # print only the end of what failed
+```
+
+- **Only the repo itself.** A check is about a repo's own files, so repos
+  that depend on it are not checked.
+- **`{files}`** becomes the files the checkout changes against upstream, plus
+  untracked ones, each quoted for the shell by monolit. With nothing changed
+  there is nothing to run.
+- **Never guessed.** A repo without `check` is reported as `no check
+  configured`. `monolit check --explain` may suggest one (a `check` or `lint`
+  task in a Taskfile, a `check` or `lint` package script), and
+  `monolit check --accept <repo>` writes that suggestion into `monolit.toml`.
+- **Skipping.** As with tests: a repo whose check passed is not checked again
+  until its content or its command changes. `--force` reruns.
+- **Output.** `--quiet` keeps each repo's output in `.monolit/check-logs/`.
+
+**Is it the right check?** A check is right when it predicts what the repo's
+CI will say. monolit cannot prove that, so it helps a person compare:
+
+```sh
+monolit check --explain backend   # the check, beside what the repo declares
+monolit check --confirm backend   # "I compared them; it covers it"
+```
+
+`--explain` prints the configured command and where it came from, then what
+the repo declares for itself: the `run:` steps of its GitHub workflows, its
+pre-commit hooks, and any Taskfile task or package script named `check`,
+`lint`, `typecheck` or `test`. `--confirm` records a hash of those files. When
+a later change to them arrives, `status` says `check for <repo> was confirmed
+against an older CI setup`. Confirmations are kept in `.monolit/`, per machine.
+
+**After every Claude turn.** `monolit hook install --check` adds a `Stop` hook
+that checks the repos with local changes:
+
+- A check that usually takes up to two minutes runs there and then. A new
+  failure keeps the turn going and is handed to Claude once.
+- A slower check does not hold the turn. It starts in the background, one per
+  repo at a time, and changes that arrive while it runs are covered by a single
+  follow-up run. Its result is handed to Claude once, at the end of the first
+  turn after it finishes; until then `status` shows `check of <repo> running
+  since ...`.
+- "Usually" is the median of the command's last 30 runs. A command counts as
+  fast until it has been timed three times.
+- A check always runs to completion. monolit never times one out or kills it,
+  and ending the session leaves a background check running.
+
+```toml
+[checks]
+slow_after_seconds = 120
+```
+
+**Timings.** Every check or test that actually runs (not one skipped as
+already passed) adds a line to `.monolit/timings.jsonl`. `monolit timings`
+reads them back, over the last 30 runs of each repo's current command:
+
+```
+repo      kind   runs  average  median  slowest  last   last run
+backend   check  12    41s      38s     1m10s    36s    2 hours ago
+backend   test   9     1m37s    1m35s   2m02s    1m41s  2 hours ago
+frontend  check  4     2m05s    2m01s   2m30s    2m01s  1 day ago
+frontend  test   0     -        -       -        -      never
+```
+
+A changed command starts a history of its own, so an old slow command does not
+skew the figures. `--json` prints the same rows. `check --dry-run` and
+`test --dry-run` show each command's median as `expected`. Timings are only as
+complete as the runs that go through monolit, which is what the hooks are for.
+
 `monolit link` on its own writes a `[patch]` table to a top-level
 `.cargo/config.toml`, so nothing inside a repo changes. While linked, a
 consumer's `Cargo.lock` records the local path; do not commit that.
@@ -395,6 +485,7 @@ branch = "develop"
 description = "Order API"
 build = "make build"
 test = "make test"
+check = "make lint"
 ```
 
 ## Developing

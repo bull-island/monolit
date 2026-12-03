@@ -25,6 +25,8 @@ const MARKER: &str = "schedule run";
 const CHECK_MARKER: &str = "hook check";
 /// The same, for the after-turn guard against words that must stay out of the repos.
 const GUARD_MARKER: &str = "hook guard";
+/// The same, for the after-turn run of each changed repo's check.
+const VERIFY_MARKER: &str = "hook verify";
 /// The events monolit writes hooks for.
 const EVENTS: [&str; 2] = ["SessionStart", "Stop"];
 
@@ -77,6 +79,7 @@ fn is_ours(handler: &Value) -> bool {
         (command.contains(MARKER) && command.contains(LOG))
             || command.contains(CHECK_MARKER)
             || command.contains(GUARD_MARKER)
+            || command.contains(VERIFY_MARKER)
     })
 }
 
@@ -159,14 +162,16 @@ fn remove_ours(groups: &mut Vec<Value>) -> bool {
 pub struct Install {
     /// Run the tests after every turn and hand new failures back.
     pub test: bool,
-    /// Look for guarded words after every turn and hand new ones back.
+    /// Look for guarded words after every turn and fail the turn on any.
     pub guard: bool,
+    /// Run each changed repo's check after every turn, in the background if it is slow.
+    pub check: bool,
 }
 
 /// Add the session-start sync and whichever after-turn hooks were asked for,
 /// replacing earlier copies of all of them.
 pub fn install(ws: &Workspace, options: &Install) -> Result<()> {
-    let Install { test, guard } = *options;
+    let Install { test, guard, check } = *options;
     let exe = std::env::current_exe().context("cannot tell where monolit is installed")?;
     let path = ws.root.join(SETTINGS);
     let mut settings = read_settings(&path)?;
@@ -177,6 +182,9 @@ pub fn install(ws: &Workspace, options: &Install) -> Result<()> {
     groups(&mut settings, "SessionStart")?.push(entry(&command(&ws.root, &exe)));
     if guard {
         groups(&mut settings, "Stop")?.push(after_turn_entry(&ws.root, &exe, GUARD_MARKER));
+    }
+    if check {
+        groups(&mut settings, "Stop")?.push(after_turn_entry(&ws.root, &exe, VERIFY_MARKER));
     }
     if test {
         groups(&mut settings, "Stop")?.push(after_turn_entry(&ws.root, &exe, CHECK_MARKER));
@@ -196,6 +204,13 @@ pub fn install(ws: &Workspace, options: &Install) -> Result<()> {
     if guard {
         println!(
             "each time Claude finishes a turn, `monolit guard` runs; the turn cannot finish while a guarded word is there"
+        );
+    }
+    if check {
+        println!(
+            "each time Claude finishes a turn, `monolit check` runs for the repos it changed; \
+             a check that usually takes over {} seconds runs in the background instead",
+            ws.manifest.checks.slow_after_seconds
         );
     }
     println!("log: {}", ws.root.join(LOG).display());

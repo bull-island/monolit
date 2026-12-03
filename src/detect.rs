@@ -230,7 +230,8 @@ pub fn taskfile_tasks(tree: &mut Tree) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
-fn task_names(taskfile: &str) -> BTreeSet<String> {
+/// The task names in the text of a Taskfile.
+pub fn task_names(taskfile: &str) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     let mut lines = taskfile
         .lines()

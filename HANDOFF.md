@@ -169,5 +169,9 @@ anything private.
   maintained, the Python one has no releases, and each needs real setup. Build
   it only if the trial shows agents getting "what breaks if I change this"
   wrong.
-- **Offered and not chosen:** running any command across repos, and caching
-  lint and build the way tests are cached.
+- **Offered and not chosen:** running any command across repos.
+- **Reversed on 2026-12-03:** "caching lint and build the way tests are
+  cached" was offered and not chosen. After the first working day the owner
+  asked for it: each repo may declare a `check`, `monolit check` runs and
+  caches it as `monolit test` does its tests, and `monolit timings` reports
+  how long each repo's checks and tests take.

@@ -1615,11 +1615,11 @@ fn test_runs_what_changed_and_what_depends_on_it_producers_first() {
     assert_eq!(
         plan,
         "\
-repo        why                    runs
-shared-lib  1 local commit(s)      echo lib-ok
-backend     depends on shared-lib  echo backend-ok
-frontend    depends on backend     exit 3
-py-client   depends on backend     echo client-ok
+repo        why                    runs             expected
+shared-lib  1 local commit(s)      echo lib-ok      -
+backend     depends on shared-lib  echo backend-ok  -
+frontend    depends on backend     exit 3           -
+py-client   depends on backend     echo client-ok   -
 frontend: tests its copy of openapi; `monolit artifact update` refreshes it from backend
 py-client: tests its copy of openapi; `monolit artifact update` refreshes it from backend
 local linking would be turned on for the run
@@ -1629,7 +1629,21 @@ local linking would be turned on for the run
     let output = monolit_output(&fixture.ws, &["test"]);
     assert!(!output.status.success(), "a failing repo fails the command");
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.starts_with(&plan[..plan.rfind("local linking").unwrap()]));
+    // The same plan, without the column only a dry run has.
+    assert!(
+        stdout.starts_with(
+            "\
+repo        why                    runs
+shared-lib  1 local commit(s)      echo lib-ok
+backend     depends on shared-lib  echo backend-ok
+frontend    depends on backend     exit 3
+py-client   depends on backend     echo client-ok
+frontend: tests its copy of openapi; `monolit artifact update` refreshes it from backend
+py-client: tests its copy of openapi; `monolit artifact update` refreshes it from backend
+"
+        ),
+        "{stdout}"
+    );
     for expected in [
         "\n== shared-lib: echo lib-ok ==\nlib-ok\n",
         "\n== backend: echo backend-ok ==\nbackend-ok\n",
@@ -1701,8 +1715,15 @@ backend     passed already in this state
     // An edit to the producer reruns everything downstream of it too.
     fs::write(fixture.clone_dir("shared-lib").join("NOTES.md"), "more\n").unwrap();
     let plan = monolit(&fixture.ws, &["test", "--dry-run"]);
-    assert!(row(&plan, "shared-lib").ends_with("echo lib-ok"), "{plan}");
-    assert!(row(&plan, "backend").ends_with("echo backend-ok"), "{plan}");
+    // Both ran before, so the dry run can say how long each is expected to take.
+    assert!(
+        row(&plan, "shared-lib").ends_with("echo lib-ok      <1s"),
+        "{plan}"
+    );
+    assert!(
+        row(&plan, "backend").ends_with("echo backend-ok  <1s"),
+        "{plan}"
+    );
     let output = monolit(&fixture.ws, &["test"]);
     assert!(output.ends_with(both_passed), "{output}");
 
@@ -1806,6 +1827,382 @@ frontend  uncommitted changes  echo frontend-ok
 
     let output = monolit_output(&fixture.ws, &["test", "nowhere"]);
     assert!(stderr_of(&output).contains("nowhere is not a repo in this workspace"));
+}
+
+// ---- checks and timings ----
+
+/// Add a line, written as TOML, to a repo's table in the manifest.
+fn set_repo_line(fixture: &Fixture, repo: &str, line: &str) {
+    let manifest = fixture.read("monolit.toml");
+    let table = format!("[repos.{repo}]\n");
+    assert!(manifest.contains(&table), "{manifest}");
+    fs::write(
+        fixture.ws.join("monolit.toml"),
+        manifest.replace(&table, &format!("{table}{line}\n")),
+    )
+    .unwrap();
+}
+
+/// The runs recorded so far, one JSON object each.
+fn timing_lines(fixture: &Fixture) -> Vec<Value> {
+    fs::read_to_string(fixture.ws.join(".monolit/timings.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+fn write_timing_lines(fixture: &Fixture, lines: &[Value]) {
+    let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    fs::write(fixture.ws.join(".monolit/timings.jsonl"), text).unwrap();
+}
+
+#[test]
+fn check_runs_each_changed_repos_own_command_and_times_it() {
+    let fixture = Fixture::synced();
+    set_repo_line(&fixture, "backend", "check = 'test ! -f broken.marker'");
+    set_repo_line(
+        &fixture,
+        "frontend",
+        r#"check = 'printf "%s\n" {files} > ../seen'"#,
+    );
+    assert_eq!(
+        monolit(&fixture.ws, &["check"]),
+        "no repo has local commits or edits; nothing to check\n"
+    );
+
+    let (backend, frontend) = (fixture.clone_dir("backend"), fixture.clone_dir("frontend"));
+    append(&backend.join("README.md"), "edit\n");
+    append(&frontend.join("README.md"), "edit\n");
+    fs::write(frontend.join("my notes.txt"), "a name with a space\n").unwrap();
+    append(&fixture.clone_dir("py-client").join("README.md"), "edit\n");
+    assert_eq!(
+        monolit(&fixture.ws, &["check", "--dry-run"]),
+        r#"repo       why                  runs                             expected
+backend    uncommitted changes  test ! -f broken.marker          -
+frontend   uncommitted changes  printf "%s\n" {files} > ../seen  -
+py-client  uncommitted changes  no check configured              -
+py-client: no check configured; `monolit check --explain py-client` shows what the repo declares for itself
+"#
+    );
+    assert!(timing_lines(&fixture).is_empty());
+
+    // A repo with no check is said to have none; it is not guessed at and does not fail the run.
+    let output = monolit(&fixture.ws, &["check"]);
+    assert!(
+        output.ends_with(
+            "\nrepo       result\nbackend    passed\nfrontend   passed\npy-client  no check configured\n"
+        ),
+        "{output}"
+    );
+    // The changed files reach the command one argument each, whatever is in their names.
+    assert_eq!(fixture.read("seen"), "README.md\nmy notes.txt\n");
+    assert_eq!(timing_lines(&fixture).len(), 2);
+
+    // Unchanged repos that passed are not checked again, and a skipped run is not a timed run.
+    let output = monolit(&fixture.ws, &["check"]);
+    assert_eq!(
+        output
+            .matches("nothing: passed already in this state")
+            .count(),
+        2,
+        "{output}"
+    );
+    assert_eq!(timing_lines(&fixture).len(), 2);
+
+    // A failing check fails the command.
+    fs::write(backend.join("broken.marker"), "").unwrap();
+    let output = monolit_output(&fixture.ws, &["check", "backend"]);
+    assert!(!output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.ends_with("\nrepo     result\nbackend  FAILED (exit 1)\n"),
+        "{stdout}"
+    );
+
+    // Two runs of backend's check so far. Give them known lengths and times.
+    let (start, hour) = (1_800_000_000u64, 3_600);
+    let mut lines = timing_lines(&fixture);
+    let mut lengths = [30.0, 50.0].into_iter();
+    for line in lines.iter_mut().filter(|line| line["repo"] == "backend") {
+        assert_eq!(line["kind"], "check");
+        line["seconds"] = json!(lengths.next().unwrap());
+        line["start"] = json!(start);
+    }
+    assert_eq!(lengths.next(), None, "{lines:?}");
+    write_timing_lines(&fixture, &lines);
+    assert_eq!(lines[2]["passed"], false);
+
+    let table = monolit_at(&fixture.ws, start + 2 * hour, &["timings"]);
+    assert!(
+        table.starts_with(
+            "\
+repo        kind   runs  average  median  slowest  last  last run
+backend     check  2     40s      40s     50s      50s   2 hours ago
+backend     test   0     -        -       -        -     never
+frontend    check  1     "
+        ),
+        "{table}"
+    );
+    let rows: Value = serde_json::from_str(&monolit(&fixture.ws, &["timings", "--json"])).unwrap();
+    assert_eq!(rows[0]["repo"], "backend");
+    assert_eq!(rows[0]["kind"], "check");
+    assert_eq!(rows[0]["runs"], 2);
+    assert_eq!(rows[0]["average"], 40.0);
+    assert_eq!(rows[0]["last_run"], start);
+
+    // A dry run says how long each check is expected to take.
+    let plan = monolit(&fixture.ws, &["check", "--dry-run", "backend"]);
+    assert!(
+        row(&plan, "backend").ends_with("test ! -f broken.marker  40s"),
+        "{plan}"
+    );
+
+    // A changed command starts a history of its own.
+    let manifest = fixture.read("monolit.toml");
+    fs::write(
+        fixture.ws.join("monolit.toml"),
+        manifest.replace("test ! -f broken.marker", "test ! -e broken.marker"),
+    )
+    .unwrap();
+    let table = monolit(&fixture.ws, &["timings"]);
+    assert!(
+        table.contains("\nbackend     check  0     -        -       -        -     never\n"),
+        "{table}"
+    );
+}
+
+#[test]
+fn check_explain_sets_the_check_beside_what_the_repo_declares() {
+    let fixture = Fixture::synced();
+    let backend = fixture.clone_dir("backend");
+    let now = 1_800_000_000;
+    let workflow = backend.join(".github/workflows/ci.yml");
+    fs::create_dir_all(workflow.parent().unwrap()).unwrap();
+    fs::write(
+        &workflow,
+        "jobs:\n  lint:\n    steps:\n      - run: cargo fmt --check\n      - name: Clippy\n        run: |\n          cargo clippy -- -D warnings\n",
+    )
+    .unwrap();
+    fs::write(
+        backend.join("Taskfile.yml"),
+        "version: '3'\ntasks:\n  lint:\n    cmds: [cargo clippy]\n  test:\n    cmds: [cargo test]\n",
+    )
+    .unwrap();
+    let declares = "  the repo declares:
+    .github/workflows/ci.yml  run: cargo fmt --check
+    .github/workflows/ci.yml  run: cargo clippy -- -D warnings
+    Taskfile.yml              task lint
+    Taskfile.yml              task test
+";
+
+    assert_eq!(
+        monolit_at(&fixture.ws, now, &["check", "--explain", "backend", "py-client"]),
+        format!(
+            "\
+backend
+  check: none configured; suggested: `task lint` (the `lint` task in Taskfile.yml); `monolit check --accept backend` writes it to monolit.toml
+{declares}
+py-client
+  check: none configured, and nothing in the repo suggests one; set `check` for it in monolit.toml
+  the repo declares nothing monolit reads: no CI workflow, pre-commit hooks, Taskfile or package scripts
+"
+        )
+    );
+    let unconfigured = monolit_output(&fixture.ws, &["check", "--confirm", "backend"]);
+    assert_eq!(
+        stderr_of(&unconfigured),
+        "error: backend has no check to confirm; `monolit check --explain backend` shows what to base one on\n"
+    );
+
+    // A suggestion is only ever taken up on request, and the manifest says where it went.
+    assert_eq!(
+        monolit_at(&fixture.ws, now, &["check", "--accept", "backend"]),
+        "backend: check = `task lint` (the `lint` task in Taskfile.yml) written to monolit.toml; `monolit check backend` runs it, `monolit check --explain backend` compares it with the repo's CI\n"
+    );
+    assert!(
+        fixture
+            .read("monolit.toml")
+            .contains("[repos.backend]\ncheck = \"task lint\"\nurl = "),
+        "{}",
+        fixture.read("monolit.toml")
+    );
+    assert_eq!(
+        monolit_at(&fixture.ws, now, &["check", "--explain", "backend"]),
+        format!(
+            "\
+backend
+  check: `task lint`, accepted from a suggestion on 2027-01-15
+  confirmed: no; once the check covers what the repo declares, `monolit check --confirm backend`
+{declares}"
+        )
+    );
+
+    assert_eq!(
+        monolit_at(&fixture.ws, now, &["check", "--confirm", "backend"]),
+        "backend: `task lint` confirmed against what the repo declares today; `monolit status` will say when its CI workflows, pre-commit hooks, Taskfile or package scripts change\n"
+    );
+    let explained = monolit_at(&fixture.ws, now, &["check", "--explain", "backend"]);
+    assert!(
+        explained.contains("\n  confirmed: on 2027-01-15\n"),
+        "{explained}"
+    );
+    assert!(!monolit(&fixture.ws, &["status"]).contains("confirmed"));
+
+    // The ground moves: CI gains a step the confirmed check knows nothing of.
+    append(&workflow, "      - run: cargo deny check\n");
+    let status = monolit(&fixture.ws, &["status"]);
+    assert!(
+        status.ends_with("check for backend was confirmed against an older CI setup; run `monolit check --explain backend`\n"),
+        "{status}"
+    );
+    let explained = monolit_at(&fixture.ws, now, &["check", "--explain", "backend"]);
+    assert!(
+        explained.contains("\n  confirmed: on 2027-01-15, but what the repo declares has changed since; compare again, then `monolit check --confirm backend`\n"),
+        "{explained}"
+    );
+    assert!(
+        explained.contains("  run: cargo deny check\n"),
+        "{explained}"
+    );
+    monolit(&fixture.ws, &["check", "--confirm", "backend"]);
+    assert!(!monolit(&fixture.ws, &["status"]).contains("confirmed"));
+}
+
+/// Run a hook command the way Claude Code does: through a shell, from anywhere.
+fn run_hook(command: &str) -> Output {
+    let elsewhere = tempfile::tempdir().unwrap();
+    run(Command::new("sh")
+        .args(["-c", command])
+        .current_dir(elsewhere.path()))
+}
+
+fn stop_hook(fixture: &Fixture, ending: &str) -> String {
+    hook_settings(fixture)["hooks"]["Stop"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|group| group["hooks"][0]["command"].as_str())
+        .find(|command| command.ends_with(ending))
+        .unwrap_or_else(|| panic!("no Stop hook ending {ending:?}"))
+        .to_string()
+}
+
+#[test]
+fn the_after_turn_check_blocks_once_for_each_new_failure() {
+    let fixture = Fixture::synced();
+    set_repo_line(&fixture, "backend", "check = 'test ! -f broken.marker'");
+    monolit(&fixture.ws, &["hook", "install", "--check"]);
+    let command = stop_hook(&fixture, " hook verify 1>&2");
+    assert_eq!(run_hook(&command).status.code(), Some(0));
+
+    let backend = fixture.clone_dir("backend");
+    fs::write(backend.join("broken.marker"), "").unwrap();
+    let blocked = run_hook(&command);
+    assert_eq!(blocked.status.code(), Some(2));
+    let reason = stderr_of(&blocked);
+    assert!(
+        reason.contains("== backend: test ! -f broken.marker failed; "),
+        "{reason}"
+    );
+    assert!(reason.contains("backend  FAILED (exit 1)"), "{reason}");
+    assert!(
+        reason.ends_with("monolit ran the checks of the repos this change touches and some failed. Fix them, or tell the user why they cannot be fixed now.\n"),
+        "{reason}"
+    );
+    // The same failure does not hold a second turn; a fix lets the next one end.
+    assert_eq!(run_hook(&command).status.code(), Some(0));
+    fs::remove_file(backend.join("broken.marker")).unwrap();
+    fs::write(backend.join("fixed.txt"), "").unwrap();
+    assert_eq!(run_hook(&command).status.code(), Some(0));
+    assert_eq!(timing_lines(&fixture).len(), 2);
+}
+
+#[test]
+fn a_slow_check_runs_in_the_background_and_reports_at_the_end_of_a_later_turn() {
+    let fixture = Fixture::synced();
+    // A check that waits to be let go, and counts how often it ran.
+    set_repo_line(
+        &fixture,
+        "backend",
+        "check = 'while [ ! -f ../go ]; do sleep 0.05; done; echo ran >> ../runs; test ! -f broken.marker'",
+    );
+    append(
+        &fixture.ws.join("monolit.toml"),
+        "\n[checks]\nslow_after_seconds = 1\n",
+    );
+    monolit(&fixture.ws, &["hook", "install", "--check"]);
+    let command = stop_hook(&fixture, " hook verify 1>&2");
+    let backend = fixture.clone_dir("backend");
+    let go = fixture.ws.join("go");
+    let runs = || {
+        fs::read_to_string(fixture.ws.join("runs"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+
+    // With no history the check counts as fast, and holds the turn until it is done.
+    fs::write(&go, "").unwrap();
+    fs::write(backend.join("one.txt"), "").unwrap();
+    assert_eq!(run_hook(&command).status.code(), Some(0));
+    assert_eq!(runs(), 1);
+    // Three timed runs that took minutes make it slow.
+    let mut line = timing_lines(&fixture).remove(0);
+    line["seconds"] = json!(300.0);
+    write_timing_lines(&fixture, &[line.clone(), line.clone(), line]);
+    fs::remove_file(&go).unwrap();
+
+    // A change that breaks it: the hook returns at once and the check carries on alone.
+    fs::write(backend.join("broken.marker"), "").unwrap();
+    assert_eq!(run_hook(&command).status.code(), Some(0));
+    let state = fixture.ws.join(".monolit/checks/backend.json");
+    let waiting = std::time::Instant::now();
+    while !state.exists() {
+        assert!(
+            waiting.elapsed().as_secs() < 30,
+            "the background check never started"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(runs(), 1, "it is still waiting to be let go");
+    let status = monolit(&fixture.ws, &["status"]);
+    assert!(
+        status.contains("\ncheck of backend running since "),
+        "{status}"
+    );
+
+    // Two more changes, each at the end of a turn, while it runs.
+    for file in ["two.txt", "three.txt"] {
+        fs::write(backend.join(file), "").unwrap();
+        assert_eq!(run_hook(&command).status.code(), Some(0));
+    }
+    fs::write(&go, "").unwrap();
+    let lock = fs::File::open(fixture.ws.join(".monolit/checks/backend.lock")).unwrap();
+    while lock.try_lock().is_err() {
+        assert!(
+            waiting.elapsed().as_secs() < 30,
+            "the background check never finished"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    drop(lock);
+    assert_eq!(runs(), 3, "one follow-up run covers both changes");
+
+    // Its result ends the next turn once, and only once.
+    let blocked = run_hook(&command);
+    assert_eq!(blocked.status.code(), Some(2));
+    let reason = stderr_of(&blocked);
+    assert!(
+        reason.contains("== backend: while [ ! -f ../go ]"),
+        "{reason}"
+    );
+    assert!(
+        reason.ends_with("Fix them, or tell the user why they cannot be fixed now.\n"),
+        "{reason}"
+    );
+    assert_eq!(run_hook(&command).status.code(), Some(0));
+    assert_eq!(runs(), 3);
 }
 
 // ---- dependencies, linking and artifacts ----

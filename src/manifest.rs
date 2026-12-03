@@ -15,7 +15,7 @@ pub const LOCK: &str = "monolit.lock";
 
 const MANIFEST_HEADER: &str = "\
 # monolit workspace: every [repos.<name>] is an independent git repository
-# cloned into ./<name>/. Optional keys per repo: branch, description, build, test.
+# cloned into ./<name>/. Optional keys per repo: branch, description, build, test, check.
 ";
 
 const LOCK_HEADER: &str = "\
@@ -39,6 +39,25 @@ pub struct Manifest {
     pub snapshots: SnapshotSpec,
     #[serde(default)]
     pub ide: IdeSpec,
+    #[serde(default)]
+    pub checks: ChecksSpec,
+}
+
+/// How the after-turn hook treats checks.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ChecksSpec {
+    /// A repo whose check usually takes longer than this is checked in the
+    /// background, so it does not hold a turn.
+    pub slow_after_seconds: u64,
+}
+
+impl Default for ChecksSpec {
+    fn default() -> Self {
+        Self {
+            slow_after_seconds: 120,
+        }
+    }
 }
 
 /// IDE project files at the top level that monolit keeps in step with the clones.
@@ -193,6 +212,9 @@ pub struct RepoSpec {
     pub description: Option<String>,
     pub build: Option<String>,
     pub test: Option<String>,
+    /// The repo's own format, lint and type-check sequence, as one shell
+    /// command run from its root. `{files}` in it becomes the changed files.
+    pub check: Option<String>,
 }
 
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -304,6 +326,37 @@ impl Workspace {
         ignore_clones(&self.root, std::slice::from_ref(&name))?;
         Ok(name)
     }
+}
+
+/// Give a repo's table one more key, as text, right under its header, so the
+/// rest of the file stays as its owner wrote it.
+pub fn set_repo_key(root: &Path, repo: &str, key: &str, value: &str) -> Result<()> {
+    let path = root.join(MANIFEST);
+    let text =
+        fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
+    let headers = [
+        format!("[repos.{repo}]"),
+        format!("[repos.{}]", toml_string(repo)),
+    ];
+    let mut found = false;
+    let mut updated = String::new();
+    for line in text.split_inclusive('\n') {
+        updated.push_str(line);
+        if !found && headers.iter().any(|header| line.trim() == header) {
+            found = true;
+            if !line.ends_with('\n') {
+                updated.push('\n');
+            }
+            updated.push_str(&format!("{key} = {}\n", toml_string(value)));
+        }
+    }
+    if !found {
+        bail!(
+            "cannot find `[repos.{repo}]` in {MANIFEST}; add `{key} = {}` to it by hand",
+            toml_string(value)
+        );
+    }
+    fs::write(&path, updated).with_context(|| format!("cannot write {}", path.display()))
 }
 
 /// Turn on keeping IntelliJ's git roots in step, by adding the section as text.

@@ -6,6 +6,7 @@ use std::path::Path;
 
 use anyhow::Result;
 
+use crate::check;
 use crate::git::{self, git};
 use crate::guard;
 use crate::ide;
@@ -273,6 +274,12 @@ pub fn status(ws: &Workspace, verbose: bool) -> Result<()> {
         println!("`monolit snapshot` saves the uncommitted work now");
     }
     if let Some(line) = unit::status_line(ws)? {
+        println!("{line}");
+    }
+    for line in check::background_lines(ws)
+        .into_iter()
+        .chain(check::outdated_confirmations(ws))
+    {
         println!("{line}");
     }
     if links::is_linked(ws) {
