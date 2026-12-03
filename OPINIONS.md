@@ -6,8 +6,8 @@ judgements, not facts. Revise them when evidence arrives.
 
 ## Verdict
 
-Worth trying. Not yet proven. The first trial on a real workspace
-(`HANDOFF.md`) is the verdict, and deleting features is an acceptable outcome.
+Worth trying. Not yet proven. Trial on a real workspace is the verdict, and
+deleting features is an acceptable outcome.
 
 Revised 2026-12-03, after a working day on the real workspace: the plumbing
 earned its place and the guidance did not. See "What the first working day
