@@ -274,18 +274,28 @@ fn node_manager(tree: &Tree, declared: &str) -> &'static str {
 }
 
 /// What a path counts as when a repo is described by what it mostly holds.
-/// Terraform counts beside the programming languages, so that an
-/// infrastructure repo is not named after its few helper scripts.
-fn language(path: &str) -> Option<&'static str> {
+/// Terraform counts beside the programming languages, and so do deployment
+/// manifests (as `infrastructure`, when the repo has charts or kustomizations),
+/// so that an infrastructure repo is not named after its few helper scripts.
+fn language<'a>(path: &str, infrastructure: &'a str) -> Option<&'a str> {
     if path.ends_with(".tf") {
         Some("Terraform")
+    } else if !infrastructure.is_empty() && is_manifest(path) {
+        Some(infrastructure)
     } else {
         symbols::language(path)
     }
 }
 
+fn is_manifest(path: &str) -> bool {
+    [".yaml", ".yml", ".tpl"]
+        .iter()
+        .any(|extension| path.ends_with(extension))
+}
+
 /// The repo's stack: what its build files say, or failing that what it mostly
-/// holds, with the kinds of infrastructure it describes named first.
+/// holds. Infrastructure is named when it is most of the repo, and comes
+/// first; a chart folder inside a service does not make the service Helm.
 fn stack<'a>(from_build_files: &[&'static str], paths: impl Iterator<Item = &'a str>) -> String {
     let paths: Vec<&str> = paths.collect();
     let file_name = |path: &&str| path.rsplit('/').next().unwrap_or(path).to_string();
@@ -295,38 +305,40 @@ fn stack<'a>(from_build_files: &[&'static str], paths: impl Iterator<Item = &'a 
             .map(file_name)
             .any(|file| names.contains(&file.as_str()))
     };
-    let mut parts = Vec::new();
+    let mut kinds = Vec::new();
     if has(&["Chart.yaml", "Chart.yml"]) {
-        parts.push("Helm".to_string());
+        kinds.push("Helm");
     }
     if has(&["kustomization.yaml", "kustomization.yml", "Kustomization"]) {
-        parts.push("Kubernetes".to_string());
+        kinds.push("Kubernetes");
     }
+    let infrastructure = kinds.join(" + ");
     if from_build_files.is_empty() {
-        let languages = dominant_languages(paths.iter().copied());
-        if languages != "unknown" || parts.is_empty() {
-            parts.push(languages);
-        }
-    } else {
-        // Build files for some helper code do not make an infrastructure repo a code repo.
-        let terraform = paths.iter().filter(|path| path.ends_with(".tf")).count();
-        let source = paths
-            .iter()
-            .filter(|path| symbols::language(path).is_some())
-            .count();
-        if terraform > source {
-            parts.push("Terraform".to_string());
-        }
-        parts.extend(from_build_files.iter().map(|stack| stack.to_string()));
+        return dominant_languages(paths.iter().copied(), &infrastructure);
     }
+
+    // Build files for some helper code do not make an infrastructure repo a
+    // code repo, and deployment files beside a service do not make it an
+    // infrastructure repo: each is named only if it outnumbers the source.
+    let count = |wanted: &dyn Fn(&str) -> bool| paths.iter().filter(|path| wanted(path)).count();
+    let source = count(&|path| symbols::language(path).is_some());
+    let mut parts = Vec::new();
+    if !infrastructure.is_empty() && count(&is_manifest) > source {
+        parts.push(infrastructure);
+    }
+    if count(&|path| path.ends_with(".tf")) > source {
+        parts.push("Terraform".to_string());
+    }
+    parts.extend(from_build_files.iter().map(|stack| stack.to_string()));
     parts.join(" + ")
 }
 
-/// With no build file at the root (a repo of several projects, say), name the
-/// languages that each make up at least a tenth of the source files.
-fn dominant_languages<'a>(paths: impl Iterator<Item = &'a str>) -> String {
+/// With no build file at the root (a repo of several projects, say), name
+/// what each makes up at least a tenth of the repo's source, Terraform and,
+/// where `infrastructure` names any, deployment manifests.
+fn dominant_languages<'a>(paths: impl Iterator<Item = &'a str>, infrastructure: &str) -> String {
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-    for language in paths.filter_map(language) {
+    for language in paths.filter_map(|path| language(path, infrastructure)) {
         *counts.entry(language).or_default() += 1;
     }
     let total: usize = counts.values().sum();
@@ -407,8 +419,11 @@ mod tests {
         let mut paths = vec!["web/a.ts"; 6];
         paths.extend(["svc/a.rs"; 12]);
         paths.extend(["tools/x.py", "README.md", "Makefile"]);
-        assert_eq!(dominant_languages(paths.into_iter()), "Rust + TypeScript");
-        assert_eq!(dominant_languages(["README.md"].into_iter()), "unknown");
+        assert_eq!(
+            dominant_languages(paths.into_iter(), ""),
+            "Rust + TypeScript"
+        );
+        assert_eq!(dominant_languages(["README.md"].into_iter(), ""), "unknown");
     }
 
     #[test]
@@ -432,6 +447,31 @@ mod tests {
         ];
         assert_eq!(stack(&[], gitops.into_iter()), "Helm + Kubernetes");
         assert_eq!(stack(&[], ["notes.txt"].into_iter()), "unknown");
+        // A couple of helper scripts in such a repo do not rename it.
+        let mut with_scripts = vec!["apps/web/templates/deployment.yaml"; 30];
+        with_scripts.extend(["apps/web/Chart.yaml", "tools/a.py", "tools/b.py"]);
+        assert_eq!(stack(&[], with_scripts.iter().copied()), "Helm");
+    }
+
+    #[test]
+    fn a_chart_folder_does_not_make_a_service_infrastructure() {
+        let mut service = vec!["src/app/handlers.py"; 40];
+        service.extend([
+            "deploy/chart/Chart.yaml",
+            "deploy/chart/values.yaml",
+            "deploy/chart/templates/deployment.yaml",
+            ".github/workflows/ci.yml",
+        ]);
+        assert_eq!(stack(&["Python"], service.iter().copied()), "Python");
+        // YAML with no chart or kustomization beside it is configuration, not a stack.
+        assert_eq!(
+            stack(&[], ["a.py", "ci.yml", "b.yml", "c.yaml"].into_iter()),
+            "Python"
+        );
+        // Mostly charts, with build files for a helper package: both are said.
+        let mut charts = vec!["charts/web/templates/deployment.yaml"; 30];
+        charts.extend(["charts/web/Chart.yaml", "tools/render.py"]);
+        assert_eq!(stack(&["Python"], charts.iter().copied()), "Helm + Python");
     }
 
     #[test]

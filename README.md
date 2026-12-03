@@ -569,10 +569,13 @@ What is detected, from the files at each repo's root:
 | `CMakeLists.txt` | C++ | `cmake`, `ctest` |
 | `Taskfile.yml` with a `build` or `test` task | as above | `task build`, `task test`, in place of the language's default |
 | mostly `*.tf` files | Terraform | none |
-| a `Chart.yaml`, a `kustomization.yaml` | Helm, Kubernetes | none |
+| mostly YAML, with a `Chart.yaml` or a `kustomization.yaml` | Helm, Kubernetes | none |
 
-With no build file at the root, the stack is whatever makes up at least a
-tenth of the repo's source and Terraform files.
+Infrastructure is named beside a build file's stack only when its files
+outnumber the source files, so a chart folder inside a service does not make
+the service Helm. With no build file at the root, the stack is whatever makes
+up at least a tenth of the repo's source, Terraform and (where there are
+charts or kustomizations) YAML files.
 
 Detected stack, description and commands can be overridden per repo:
 
