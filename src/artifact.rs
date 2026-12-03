@@ -21,15 +21,20 @@ use anyhow::{Context, Result, bail};
 use crate::manifest::{ArtifactSpec, Workspace};
 use crate::sync::print_table;
 
-/// Compare every copy with what its producer generates now. Returns whether all are in step.
+/// Compare every copy with what its producer generates now. Returns whether
+/// every copy is in step and every artifact could be produced.
 pub fn check(ws: &Workspace) -> Result<bool> {
     reconcile(ws, false)
 }
 
 /// Rewrite every copy that differs from what its producer generates now.
-pub fn update(ws: &Workspace) -> Result<()> {
-    reconcile(ws, true).map(drop)
+/// Returns whether every artifact could be produced.
+pub fn update(ws: &Workspace) -> Result<bool> {
+    reconcile(ws, true)
 }
+
+/// How much of a producer's error fits in a table row.
+const MAX_REASON_CHARS: usize = 120;
 
 fn reconcile(ws: &Workspace, write: bool) -> Result<bool> {
     if ws.manifest.artifacts.is_empty() {
@@ -37,10 +42,21 @@ fn reconcile(ws: &Workspace, write: bool) -> Result<bool> {
         return Ok(true);
     }
     let mut rows = Vec::new();
-    let mut all_in_step = true;
+    let mut stale = false;
+    let mut unproduced = 0;
     for artifact in &ws.manifest.artifacts {
-        let produced = produce(ws, artifact)
-            .with_context(|| format!("cannot produce the {} artifact", artifact.name))?;
+        // One artifact that cannot be produced must not hide the state of the others.
+        let produced = match produce(ws, artifact) {
+            Ok(produced) => produced,
+            Err(error) => {
+                unproduced += 1;
+                let state = format!("cannot produce: {}", short_reason(&format!("{error:#}")));
+                for copy in &artifact.copies {
+                    rows.push([artifact.name.clone(), copy.clone(), state.clone()]);
+                }
+                continue;
+            }
+        };
         for copy in &artifact.copies {
             let path = ws.root.join(copy);
             let current = fs::read(&path).ok();
@@ -50,7 +66,7 @@ fn reconcile(ws: &Workspace, write: bool) -> Result<bool> {
                 fs::write(&path, &produced).with_context(|| format!("cannot write {copy}"))?;
                 "updated"
             } else {
-                all_in_step = false;
+                stale = true;
                 if current.is_some() {
                     "out of date"
                 } else {
@@ -61,10 +77,30 @@ fn reconcile(ws: &Workspace, write: bool) -> Result<bool> {
         }
     }
     print_table(["artifact", "copy", "state"], &rows);
-    if !all_in_step {
+    if stale {
         println!("run `monolit artifact update` to regenerate the copies");
     }
-    Ok(all_in_step)
+    if unproduced > 0 {
+        let left = if write {
+            "left as they were"
+        } else {
+            "not compared"
+        };
+        println!(
+            "{unproduced} artifact(s) could not be produced, so their copies were {left}; \
+             fix the source in monolit.toml or in the producer, then run this again"
+        );
+    }
+    Ok(!stale && unproduced == 0)
+}
+
+/// The first line of an error, cut to fit a table row.
+fn short_reason(error: &str) -> String {
+    let line = error.lines().next().unwrap_or_default().trim();
+    match line.char_indices().nth(MAX_REASON_CHARS) {
+        Some((cut, _)) => format!("{}...", line[..cut].trim_end()),
+        None => line.to_string(),
+    }
 }
 
 /// The artifact's content, from the producer's working tree.

@@ -1701,13 +1701,6 @@ fn an_artifact_can_be_a_file_and_bad_declarations_are_refused() {
         .unwrap();
         stderr_of(&monolit_output(&fixture.ws, &["artifact", "check"]))
     };
-    let failing = declare(
-        "from = \"backend\"\ncommand = \"echo broken >&2; exit 3\"\ncopies = [\"frontend/spec.json\"]",
-    );
-    assert!(
-        failing.contains("cannot produce the spec artifact") && failing.contains("broken"),
-        "{failing}"
-    );
     let escaping =
         declare("from = \"backend\"\npath = \"README.md\"\ncopies = [\"../outside.json\"]");
     assert!(
@@ -1724,6 +1717,65 @@ fn an_artifact_can_be_a_file_and_bad_declarations_are_refused() {
         "from = \"backend\"\npath = \"README.md\"\ncommand = \"true\"\ncopies = [\"frontend/spec.json\"]",
     );
     assert!(both.contains("give either `command` or `path`"), "{both}");
+}
+
+#[test]
+fn an_artifact_that_cannot_be_produced_does_not_hide_the_others() {
+    let fixture = Fixture::synced();
+    // Declared before its source file exists, then one whose generator fails, then a good one.
+    append(
+        &fixture.ws.join("monolit.toml"),
+        "\n[[artifacts]]\nname = \"schema\"\nfrom = \"backend\"\npath = \"schema.json\"\ncopies = [\"frontend/schema.json\", \"py-client/schema.json\"]\n\
+         \n[[artifacts]]\nname = \"broken\"\nfrom = \"backend\"\ncommand = \"echo no generator >&2; exit 3\"\ncopies = [\"frontend/broken.json\"]\n",
+    );
+    fixture.declare_artifact("path = \"README.md\"");
+
+    let output = monolit_output(&fixture.ws, &["artifact", "check"]);
+    assert!(!output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "\
+artifact  copy                    state
+schema    frontend/schema.json    cannot produce: cannot read backend/schema.json: No such file or directory (os error 2)
+schema    py-client/schema.json   cannot produce: cannot read backend/schema.json: No such file or directory (os error 2)
+broken    frontend/broken.json    cannot produce: `echo no generator >&2; exit 3` failed in backend/: no generator
+openapi   frontend/openapi.json   out of date
+openapi   py-client/openapi.json  out of date
+run `monolit artifact update` to regenerate the copies
+2 artifact(s) could not be produced, so their copies were not compared; fix the source in monolit.toml or in the producer, then run this again
+"
+    );
+
+    // Update writes what it can, and still fails.
+    let output = monolit_output(&fixture.ws, &["artifact", "update"]);
+    assert!(!output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        row(&stdout, "schema").contains("cannot produce: cannot read backend/schema.json"),
+        "{stdout}"
+    );
+    assert_eq!(stdout.matches("updated").count(), 2, "{stdout}");
+    assert!(
+        stdout.ends_with("so their copies were left as they were; fix the source in monolit.toml or in the producer, then run this again\n"),
+        "{stdout}"
+    );
+    assert_eq!(
+        fixture.read("frontend/openapi.json"),
+        fixture.read("backend/README.md")
+    );
+    assert!(!fixture.ws.join("frontend/schema.json").exists());
+
+    // Once the source exists, everything is in step and both commands pass.
+    fs::write(fixture.clone_dir("backend").join("schema.json"), "{}\n").unwrap();
+    let manifest = fixture.read("monolit.toml");
+    fs::write(
+        fixture.ws.join("monolit.toml"),
+        manifest.replace("echo no generator >&2; exit 3", "echo generated"),
+    )
+    .unwrap();
+    monolit(&fixture.ws, &["artifact", "update"]);
+    let output = monolit(&fixture.ws, &["artifact", "check"]);
+    assert_eq!(output.matches("in step").count(), 5, "{output}");
 }
 
 #[test]

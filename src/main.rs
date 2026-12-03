@@ -160,8 +160,9 @@ enum HookCommand {
 #[derive(Subcommand)]
 enum ArtifactCommand {
     /// Compare every copy with what its producer generates now; fails if any is out of date
+    /// or its artifact cannot be produced
     Check,
-    /// Regenerate every copy from its producer's working tree
+    /// Regenerate every copy from its producer's working tree; fails if an artifact cannot be produced
     Update,
 }
 
@@ -281,11 +282,14 @@ fn run(command: Command) -> Result<ExitCode> {
         }
         Command::Artifact { command } => {
             let ws = Workspace::discover()?;
-            match command {
+            // Failing lets scripts and agents treat a stale copy, or an artifact
+            // that could not be produced, as an error.
+            let all_well = match command {
                 ArtifactCommand::Update => artifact::update(&ws)?,
-                // Failing lets scripts and agents treat a stale copy as an error.
-                ArtifactCommand::Check if !artifact::check(&ws)? => return Ok(ExitCode::FAILURE),
-                ArtifactCommand::Check => {}
+                ArtifactCommand::Check => artifact::check(&ws)?,
+            };
+            if !all_well {
+                return Ok(ExitCode::FAILURE);
             }
         }
     }

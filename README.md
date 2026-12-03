@@ -118,6 +118,10 @@ copies = ["frontend/openapi.json", "py-client/openapi.json"]
 from the producer's working tree. `command` runs through `sh`, so trust
 `monolit.toml` as you would a Makefile.
 
+An artifact that cannot be produced (its source file is not there yet, or its
+generator fails) becomes a row saying `cannot produce: <reason>`. The other
+artifacts are still checked or updated, and the command exits non-zero.
+
 ## Testing only what a change can reach
 
 ```sh
