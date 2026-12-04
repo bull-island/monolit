@@ -98,7 +98,9 @@ repo needing one shows as `FAILED` in the log. macOS only.
 **On session start.** `monolit hook install` adds a `SessionStart` hook to
 `.claude/settings.json`, leaving other settings alone. It runs the same
 snapshot and sync in the background, with the same log, and puts the output of
-`monolit next` (below) in front of the session.
+`monolit next` (below) in front of the session. The hooks name no path on this
+machine: they run `monolit` from `PATH` in the folder Claude Code opened, so the
+settings file can be committed with the workspace.
 
 **After every Claude turn.** `monolit hook install --test` also adds a `Stop`
 hook that runs `monolit test --quiet` when Claude finishes a turn. A new failure

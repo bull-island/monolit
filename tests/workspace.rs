@@ -1932,7 +1932,7 @@ fn next_says_what_to_do_most_urgent_first_and_nothing_when_all_is_well() {
         handlers[1].get("async").is_none(),
         "its output is for the session to read"
     );
-    let opened = run_hook(session);
+    let opened = run_hook(&fixture.ws, session);
     assert!(opened.status.success());
     assert!(
         opened.stdout.is_empty() && opened.stderr.is_empty(),
@@ -1974,7 +1974,7 @@ later not cloned: `monolit sync later`
     assert_eq!(monolit_at(&fixture.ws, now, &["next"]), expected);
 
     // The session hook saves the work first, so it has one thing fewer to say.
-    let opened = run_hook(session);
+    let opened = run_hook(&fixture.ws, session);
     assert_eq!(
         String::from_utf8_lossy(&opened.stdout),
         expected.replace(unsaved, "")
@@ -1995,12 +1995,10 @@ later not cloned: `monolit sync later`
 // ---- modes ----
 
 /// Run a hook command as Claude Code does before a tool call: the call, as JSON, on stdin.
-fn run_hook_with(command: &str, input: &Value) -> Output {
+fn run_hook_with(ws: &Path, command: &str, input: &Value) -> Output {
     use std::io::Write;
     let elsewhere = tempfile::tempdir().unwrap();
-    let mut child = Command::new("sh")
-        .args(["-c", command])
-        .current_dir(elsewhere.path())
+    let mut child = hook_shell(ws, command, elsewhere.path())
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -2071,7 +2069,7 @@ the hook that refuses new branches and worktrees is installed in .claude/setting
             "tool_input": { "command": shell },
             "cwd": cwd,
         });
-        run_hook_with(command, &input)
+        run_hook_with(&fixture.ws, command, &input)
     };
 
     // Each way of making a branch or a worktree in a managed repo is refused, in one line.
@@ -2424,11 +2422,27 @@ backend
 }
 
 /// Run a hook command the way Claude Code does: through a shell, from anywhere.
-fn run_hook(command: &str) -> Output {
+fn run_hook(ws: &Path, command: &str) -> Output {
     let elsewhere = tempfile::tempdir().unwrap();
-    run(Command::new("sh")
+    run(&mut hook_shell(ws, command, elsewhere.path()))
+}
+
+/// A shell as Claude Code gives a hook: the workspace in `CLAUDE_PROJECT_DIR`,
+/// monolit on `PATH`, and the current directory `cwd`.
+fn hook_shell(ws: &Path, command: &str, cwd: &Path) -> Command {
+    let bin = Path::new(env!("CARGO_BIN_EXE_monolit")).parent().unwrap();
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(
+        std::iter::once(bin.to_path_buf()).chain(std::env::split_paths(&inherited)),
+    )
+    .unwrap();
+    let mut shell = Command::new("sh");
+    shell
         .args(["-c", command])
-        .current_dir(elsewhere.path()))
+        .current_dir(cwd)
+        .env("CLAUDE_PROJECT_DIR", ws)
+        .env("PATH", path);
+    shell
 }
 
 fn stop_hook(fixture: &Fixture, ending: &str) -> String {
@@ -2448,11 +2462,11 @@ fn the_after_turn_check_blocks_once_for_each_new_failure() {
     set_repo_line(&fixture, "backend", "check = 'test ! -f broken.marker'");
     monolit(&fixture.ws, &["hook", "install", "--check"]);
     let command = stop_hook(&fixture, " hook verify 1>&2");
-    assert_eq!(run_hook(&command).status.code(), Some(0));
+    assert_eq!(run_hook(&fixture.ws, &command).status.code(), Some(0));
 
     let backend = fixture.clone_dir("backend");
     fs::write(backend.join("broken.marker"), "").unwrap();
-    let blocked = run_hook(&command);
+    let blocked = run_hook(&fixture.ws, &command);
     assert_eq!(blocked.status.code(), Some(2));
     let reason = stderr_of(&blocked);
     assert!(
@@ -2465,10 +2479,10 @@ fn the_after_turn_check_blocks_once_for_each_new_failure() {
         "{reason}"
     );
     // The same failure does not hold a second turn; a fix lets the next one end.
-    assert_eq!(run_hook(&command).status.code(), Some(0));
+    assert_eq!(run_hook(&fixture.ws, &command).status.code(), Some(0));
     fs::remove_file(backend.join("broken.marker")).unwrap();
     fs::write(backend.join("fixed.txt"), "").unwrap();
-    assert_eq!(run_hook(&command).status.code(), Some(0));
+    assert_eq!(run_hook(&fixture.ws, &command).status.code(), Some(0));
     assert_eq!(timing_lines(&fixture).len(), 2);
 }
 
@@ -2486,7 +2500,7 @@ fn a_held_repo_is_not_checked_until_it_is_released_while_others_still_are() {
         held,
         "holding backend: its check waits for `monolit release backend`\n"
     );
-    assert_eq!(run_hook(&command).status.code(), Some(0));
+    assert_eq!(run_hook(&fixture.ws, &command).status.code(), Some(0));
     let unnamed = monolit(&fixture.ws, &["check"]);
     assert_eq!(
         unnamed,
@@ -2499,7 +2513,7 @@ fn a_held_repo_is_not_checked_until_it_is_released_while_others_still_are() {
 
     // Another repo is still checked while backend is held.
     fs::write(fixture.clone_dir("frontend").join("broken.marker"), "").unwrap();
-    let blocked = run_hook(&command);
+    let blocked = run_hook(&fixture.ws, &command);
     assert_eq!(blocked.status.code(), Some(2));
     let reason = stderr_of(&blocked);
     assert!(reason.contains("frontend  FAILED (exit 1)"), "{reason}");
@@ -2512,9 +2526,9 @@ fn a_held_repo_is_not_checked_until_it_is_released_while_others_still_are() {
             .success()
     );
     fs::write(fixture.clone_dir("backend").join("more.txt"), "").unwrap();
-    assert_eq!(run_hook(&command).status.code(), Some(0));
+    assert_eq!(run_hook(&fixture.ws, &command).status.code(), Some(0));
     monolit(&fixture.ws, &["release", "backend"]);
-    let blocked = run_hook(&command);
+    let blocked = run_hook(&fixture.ws, &command);
     assert_eq!(blocked.status.code(), Some(2));
     assert!(
         stderr_of(&blocked).contains("backend   FAILED (exit 1)"),
@@ -2554,7 +2568,7 @@ fn a_slow_check_runs_in_the_background_and_reports_at_the_end_of_a_later_turn() 
     // With no history the check counts as fast, and holds the turn until it is done.
     fs::write(&go, "").unwrap();
     fs::write(backend.join("one.txt"), "").unwrap();
-    assert_eq!(run_hook(&command).status.code(), Some(0));
+    assert_eq!(run_hook(&fixture.ws, &command).status.code(), Some(0));
     assert_eq!(runs(), 1);
     // Three timed runs that took minutes make it slow.
     let mut line = timing_lines(&fixture).remove(0);
@@ -2564,7 +2578,7 @@ fn a_slow_check_runs_in_the_background_and_reports_at_the_end_of_a_later_turn() 
 
     // A change that breaks it: the hook returns at once and the check carries on alone.
     fs::write(backend.join("broken.marker"), "").unwrap();
-    assert_eq!(run_hook(&command).status.code(), Some(0));
+    assert_eq!(run_hook(&fixture.ws, &command).status.code(), Some(0));
     let state = fixture.ws.join(".monolit/checks/backend.json");
     let waiting = std::time::Instant::now();
     while !state.exists() {
@@ -2584,7 +2598,7 @@ fn a_slow_check_runs_in_the_background_and_reports_at_the_end_of_a_later_turn() 
     // Two more changes, each at the end of a turn, while it runs.
     for file in ["two.txt", "three.txt"] {
         fs::write(backend.join(file), "").unwrap();
-        assert_eq!(run_hook(&command).status.code(), Some(0));
+        assert_eq!(run_hook(&fixture.ws, &command).status.code(), Some(0));
     }
     fs::write(&go, "").unwrap();
     let lock = fs::File::open(fixture.ws.join(".monolit/checks/backend.lock")).unwrap();
@@ -2599,7 +2613,7 @@ fn a_slow_check_runs_in_the_background_and_reports_at_the_end_of_a_later_turn() 
     assert_eq!(runs(), 3, "one follow-up run covers both changes");
 
     // Its result ends the next turn once, and only once.
-    let blocked = run_hook(&command);
+    let blocked = run_hook(&fixture.ws, &command);
     assert_eq!(blocked.status.code(), Some(2));
     let reason = stderr_of(&blocked);
     assert!(
@@ -2610,7 +2624,7 @@ fn a_slow_check_runs_in_the_background_and_reports_at_the_end_of_a_later_turn() 
         reason.ends_with("Fix them, or tell the user why they cannot be fixed now.\n"),
         "{reason}"
     );
-    assert_eq!(run_hook(&command).status.code(), Some(0));
+    assert_eq!(run_hook(&fixture.ws, &command).status.code(), Some(0));
     assert_eq!(runs(), 3);
 }
 
@@ -3174,9 +3188,8 @@ fn hook_install_adds_an_async_session_start_sync_and_remove_takes_it_out() {
     assert_eq!(handlers[0]["type"], "command");
     assert_eq!(handlers[0]["async"], true);
     let command = handlers[0]["command"].as_str().unwrap();
-    let ws = fixture.ws.display();
     assert!(
-        command.starts_with(&format!("cd '{ws}' && mkdir -p .monolit && GIT_ASKPASS=")),
+        command.starts_with(r#"cd "$CLAUDE_PROJECT_DIR" && mkdir -p .monolit && GIT_ASKPASS="#),
         "{command}"
     );
     assert!(command.contains("GIT_TERMINAL_PROMPT=0"), "{command}");
@@ -3187,9 +3200,7 @@ fn hook_install_adds_an_async_session_start_sync_and_remove_takes_it_out() {
 
     // The command works from anywhere and writes to the log, not to stdout.
     let elsewhere = tempfile::tempdir().unwrap();
-    let ran = run(Command::new("sh")
-        .args(["-c", command])
-        .current_dir(elsewhere.path()));
+    let ran = run(&mut hook_shell(&fixture.ws, command, elsewhere.path()));
     assert!(ran.status.success());
     assert!(ran.stdout.is_empty() && ran.stderr.is_empty());
     assert!(fixture.read(".monolit/sync.log").contains("== sync at "));
@@ -3321,9 +3332,7 @@ fn the_after_turn_hook_blocks_once_for_each_new_failure() {
     assert!(command.ends_with(" hook check 1>&2"), "{command}");
     let check = || {
         let elsewhere = tempfile::tempdir().unwrap();
-        run(Command::new("sh")
-            .args(["-c", command])
-            .current_dir(elsewhere.path()))
+        run(&mut hook_shell(&fixture.ws, command, elsewhere.path()))
     };
 
     // Nothing changed: Claude may stop.
@@ -3479,9 +3488,7 @@ fn the_after_turn_guard_fails_the_turn_until_the_word_is_gone() {
     );
     let guard = || {
         let elsewhere = tempfile::tempdir().unwrap();
-        run(Command::new("sh")
-            .args(["-c", command])
-            .current_dir(elsewhere.path()))
+        run(&mut hook_shell(&fixture.ws, command, elsewhere.path()))
     };
     assert_eq!(guard().status.code(), Some(0));
 

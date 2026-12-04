@@ -33,6 +33,11 @@ const SESSION_MARKER: &str = "hook session";
 const BRANCH_MARKER: &str = "hook branch-guard";
 /// The events monolit writes hooks for.
 const EVENTS: [&str; 3] = ["SessionStart", "Stop", "PreToolUse"];
+/// The workspace, as Claude Code tells every hook, and monolit as found on
+/// `PATH`: the settings file then works in any clone on any machine, so it can
+/// be committed with the workspace.
+const ROOT: &str = "\"$CLAUDE_PROJECT_DIR\"";
+const EXE: &str = "monolit";
 
 /// Quote for `sh`.
 pub fn quote(text: &str) -> String {
@@ -40,16 +45,14 @@ pub fn quote(text: &str) -> String {
 }
 
 /// The sync, in the workspace, failing rather than prompting, appending to the log.
-fn command(root: &Path, exe: &Path) -> String {
+fn command() -> String {
     let env: Vec<String> = NO_PROMPT_ENV
         .iter()
         .map(|(key, value)| format!("{key}={value}"))
         .collect();
     format!(
-        "cd {root} && mkdir -p .monolit && {env} {exe} {MARKER} >> {LOG} 2>&1",
-        root = quote(&root.to_string_lossy()),
+        "cd {ROOT} && mkdir -p .monolit && {env} {EXE} {MARKER} >> {LOG} 2>&1",
         env = env.join(" "),
-        exe = quote(&exe.to_string_lossy()),
     )
 }
 
@@ -67,29 +70,21 @@ fn entry(command: &str, session: &str) -> Value {
 
 /// Snapshot, then print what needs attention. Its stdout is for the model;
 /// anything that goes wrong belongs in the log.
-fn session_command(root: &Path, exe: &Path) -> String {
-    format!(
-        "cd {} && mkdir -p .monolit && {} {SESSION_MARKER} 2>> {LOG}",
-        quote(&root.to_string_lossy()),
-        quote(&exe.to_string_lossy())
-    )
+fn session_command() -> String {
+    format!("cd {ROOT} && mkdir -p .monolit && {EXE} {SESSION_MARKER} 2>> {LOG}")
 }
 
 /// Run one of monolit's after-turn checks, named by its marker. Exit status 2
 /// is what tells Claude Code to keep the turn going, and it hands stderr to
 /// the model as the reason.
-fn after_turn_command(root: &Path, exe: &Path, marker: &str) -> String {
-    format!(
-        "cd {} && {} {marker} 1>&2",
-        quote(&root.to_string_lossy()),
-        quote(&exe.to_string_lossy())
-    )
+fn after_turn_command(marker: &str) -> String {
+    format!("cd {ROOT} && {EXE} {marker} 1>&2")
 }
 
 /// A `Stop` matcher group that runs one after-turn check.
-fn after_turn_entry(root: &Path, exe: &Path, marker: &str) -> Value {
+fn after_turn_entry(marker: &str) -> Value {
     json!({
-        "hooks": [{ "type": "command", "command": after_turn_command(root, exe, marker) }],
+        "hooks": [{ "type": "command", "command": after_turn_command(marker) }],
     })
 }
 
@@ -191,36 +186,28 @@ pub struct Install {
 
 /// Write the session-start sync, whichever after-turn hooks were asked for,
 /// and the hook the workspace's mode calls for, replacing earlier copies of
-/// all of them. Returns the settings file and the binary the hooks run.
-fn write(ws: &Workspace, options: &Install) -> Result<(PathBuf, PathBuf)> {
+/// all of them. Returns the settings file.
+fn write(ws: &Workspace, options: &Install) -> Result<PathBuf> {
     let Install { test, guard, check } = *options;
-    let exe = std::env::current_exe().context("cannot tell where monolit is installed")?;
     let path = ws.root.join(SETTINGS);
     let mut settings = read_settings(&path)?;
     let untouched = settings.clone();
     for event in EVENTS {
         remove_ours(groups(&mut settings, event)?);
     }
-    groups(&mut settings, "SessionStart")?.push(entry(
-        &command(&ws.root, &exe),
-        &session_command(&ws.root, &exe),
-    ));
+    groups(&mut settings, "SessionStart")?.push(entry(&command(), &session_command()));
     if guard {
-        groups(&mut settings, "Stop")?.push(after_turn_entry(&ws.root, &exe, GUARD_MARKER));
+        groups(&mut settings, "Stop")?.push(after_turn_entry(GUARD_MARKER));
     }
     if check {
-        groups(&mut settings, "Stop")?.push(after_turn_entry(&ws.root, &exe, VERIFY_MARKER));
+        groups(&mut settings, "Stop")?.push(after_turn_entry(VERIFY_MARKER));
     }
     if test {
-        groups(&mut settings, "Stop")?.push(after_turn_entry(&ws.root, &exe, CHECK_MARKER));
+        groups(&mut settings, "Stop")?.push(after_turn_entry(CHECK_MARKER));
     }
     if ws.manifest.workspace.mode == Mode::Prototype {
         // The tool call arrives on stdin; exit status 2 refuses it.
-        let refuse = format!(
-            "cd {} && {} {BRANCH_MARKER}",
-            quote(&ws.root.to_string_lossy()),
-            quote(&exe.to_string_lossy())
-        );
+        let refuse = format!("cd {ROOT} && {EXE} {BRANCH_MARKER}");
         groups(&mut settings, "PreToolUse")?.push(json!({
             "matcher": "Bash",
             "hooks": [{ "type": "command", "command": refuse }],
@@ -228,13 +215,13 @@ fn write(ws: &Workspace, options: &Install) -> Result<(PathBuf, PathBuf)> {
     }
     tidy(&mut settings, &untouched);
     write_settings(&path, &settings)?;
-    Ok((path, exe))
+    Ok(path)
 }
 
 /// `monolit hook install`.
 pub fn install(ws: &Workspace, options: &Install) -> Result<()> {
     let Install { test, guard, check } = *options;
-    let (path, exe) = write(ws, options)?;
+    let path = write(ws, options)?;
     println!("installed a session-start sync in {}", path.display());
     println!(
         "each new or resumed session snapshots uncommitted work, then runs `monolit sync`, in the background"
@@ -265,7 +252,7 @@ pub fn install(ws: &Workspace, options: &Install) -> Result<()> {
         );
     }
     println!("log: {}", ws.root.join(LOG).display());
-    println!("runs {}", exe.display());
+    println!("runs `{EXE}` from PATH, in the folder Claude Code opened (CLAUDE_PROJECT_DIR)");
     Ok(())
 }
 
@@ -340,21 +327,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_command_quotes_paths_and_refuses_prompts() {
-        let text = command(Path::new("/w/it's"), Path::new("/bin/monolit"));
+    fn the_commands_work_in_any_clone_and_refuse_prompts() {
+        let text = command();
         assert!(
-            text.starts_with(r"cd '/w/it'\''s' && mkdir -p .monolit && "),
+            text.starts_with(r#"cd "$CLAUDE_PROJECT_DIR" && mkdir -p .monolit && "#),
             "{text}"
         );
         assert!(text.contains("GIT_TERMINAL_PROMPT=0"), "{text}");
         assert!(
-            text.ends_with("'/bin/monolit' schedule run >> .monolit/sync.log 2>&1"),
+            text.ends_with(" monolit schedule run >> .monolit/sync.log 2>&1"),
             "{text}"
         );
-        let session = session_command(Path::new("/w"), Path::new("/bin/monolit"));
+        let session = session_command();
         assert_eq!(
             session,
-            "cd '/w' && mkdir -p .monolit && '/bin/monolit' hook session 2>> .monolit/sync.log"
+            r#"cd "$CLAUDE_PROJECT_DIR" && mkdir -p .monolit && monolit hook session 2>> .monolit/sync.log"#
         );
         let group = entry(&text, &session);
         assert!(is_ours(&group["hooks"][0]) && is_ours(&group["hooks"][1]));
