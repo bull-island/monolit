@@ -74,10 +74,14 @@ pub fn map(ws: &Workspace) -> Result<()> {
 
     let mut mapped: BTreeMap<&str, MappedRepo> = BTreeMap::new();
     for (name, spec) in &ws.manifest.repos {
-        // A repo that has never synced has no known commit to map.
+        // A repo that has never synced has no known commit to map, and one the lock names but
+        // this machine hasn't cloned (a lock from another machine) has nothing to read.
         let Some(entry) = lock.repos.get(name) else {
             continue;
         };
+        if !ws.root.join(name).exists() {
+            continue;
+        }
         let repo = map_repo(ws, name, spec, entry).with_context(|| format!("cannot map {name}"))?;
         mapped.insert(name, repo);
     }

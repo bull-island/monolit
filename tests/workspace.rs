@@ -1158,6 +1158,19 @@ fn removing_a_repo_from_the_manifest_removes_its_map_but_not_its_clone() {
 }
 
 #[test]
+fn map_skips_a_repo_the_lock_names_but_this_machine_has_not_cloned() {
+    // A workspace cloned on another machine brings the lock with every repo in it, but its
+    // owner may sync only some of them.
+    let fixture = Fixture::synced();
+    fs::remove_dir_all(fixture.clone_dir("py-client")).unwrap();
+
+    monolit(&fixture.ws, &["map"]);
+    let index = fixture.read("CLAUDE.md");
+    assert!(!index.contains("py-client/"), "{index}");
+    assert!(index.contains("| `backend/` |"), "{index}");
+}
+
+#[test]
 fn find_searches_every_repo_and_puts_exact_matches_first() {
     let fixture = Fixture::synced();
 
