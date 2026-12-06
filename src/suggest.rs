@@ -146,10 +146,13 @@ fn by_requirement(ways: &BTreeMap<String, BTreeSet<&str>>) -> String {
     parts.join("; ")
 }
 
-/// Groups of repos that each depend, directly or not, on the others.
+/// Groups of repos that each depend, directly or not, on the others. What only
+/// development needs does not count: a library that tests itself against one of
+/// its users is no circle to untangle.
 fn cycles(links: &[Link]) -> Vec<String> {
     let edges: BTreeSet<(&str, &str)> = links
         .iter()
+        .filter(|link| !link.dependency.dev)
         .map(|link| (link.producer.as_str(), link.consumer.as_str()))
         .collect();
     let reach = |start: &str| {
@@ -262,6 +265,7 @@ mod tests {
                     spec: spec.to_string(),
                     registry: None,
                 },
+                dev: false,
                 declared_in: "Cargo.toml".to_string(),
             },
         }
@@ -279,6 +283,11 @@ mod tests {
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].starts_with("a, b, c: none of them"), "{found:?}");
         assert!(cycles(&links[..2]).is_empty());
+
+        // A repo that only tests itself with one of its users is in no circle with it.
+        let mut links = links;
+        links[2].dependency.dev = true;
+        assert!(cycles(&links).is_empty());
     }
 
     #[test]

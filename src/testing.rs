@@ -162,7 +162,7 @@ pub fn test(ws: &Workspace, seeds: &[String], options: &Options) -> Result<Outco
             edges.insert((artifact.from.as_str(), links::repo_of(copy)));
         }
     }
-    let selected = downstream(changed.keys().map(String::as_str), &edges);
+    let selected = links::downstream(changed.keys().map(String::as_str), &edges);
     let unordered: Vec<&str> = selected.iter().copied().collect();
     let order = links::merge_order(&unordered, &links, artifacts)
         .unwrap_or_else(|| unordered.iter().map(|repo| repo.to_string()).collect());
@@ -388,26 +388,6 @@ fn named(ws: &Workspace, seeds: &[String]) -> Result<BTreeMap<String, String>> {
     Ok(changed)
 }
 
-/// `changed` and every repo that depends on one of them, however indirectly.
-/// Each edge is (producer, consumer).
-fn downstream<'a>(
-    changed: impl Iterator<Item = &'a str>,
-    edges: &BTreeSet<(&'a str, &'a str)>,
-) -> BTreeSet<&'a str> {
-    let mut selected: BTreeSet<&str> = changed.collect();
-    loop {
-        let before = selected.len();
-        for (producer, consumer) in edges {
-            if selected.contains(producer) {
-                selected.insert(consumer);
-            }
-        }
-        if selected.len() == before {
-            return selected;
-        }
-    }
-}
-
 /// The repo's test command: the manifest's `test`, else what its build files imply.
 pub fn test_command(ws: &Workspace, repo: &str) -> Result<Option<String>> {
     let dir = ws.root.join(repo);
@@ -454,7 +434,7 @@ fn fingerprint<'a>(
         .map(|&(producer, consumer)| (consumer, producer))
         .collect();
     let mut inputs = format!("command={command:?}\nlinked={linkage}\n");
-    for input in downstream([repo].into_iter(), &upward) {
+    for input in links::downstream([repo].into_iter(), &upward) {
         if !states.contains_key(input) {
             states.insert(input, state(&ws.root.join(input))?);
         }
@@ -602,23 +582,5 @@ pub fn print_failure_tail(repo: &str, command: &str, log: &Path) {
     );
     for line in tail {
         println!("{line}");
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn downstream_follows_dependencies_through_several_steps() {
-        let edges = BTreeSet::from([("lib", "api"), ("api", "web"), ("other", "tool")]);
-        assert_eq!(
-            downstream(["lib"].into_iter(), &edges),
-            BTreeSet::from(["api", "lib", "web"])
-        );
-        assert_eq!(
-            downstream(["web"].into_iter(), &edges),
-            BTreeSet::from(["web"])
-        );
     }
 }

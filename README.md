@@ -381,6 +381,23 @@ requires a package another publishes, that is a dependency: `monolit deps`
 lists them, the map tells an agent what a change affects, and a feature's pull
 requests are listed in merge order, producers first.
 
+A dependency that only development needs is marked `dev only` wherever it is
+named: Cargo's `dev-dependencies`, npm's `devDependencies`, Python's dependency
+groups and the extras called `dev`, `test`, `tests`, `testing`, `docs` or
+`lint`. A build dependency is not one, since the repo cannot be built without
+it. Such a dependency is treated as the weaker tie it is:
+
+- `monolit test` still follows it, because the consumer's tests are what it is
+  for.
+- It orders two repos for merging only where nothing they build or run with
+  says the opposite.
+- It does not make a circle in `deps --suggest`.
+
+A member of a Cargo workspace that writes `workspace = true` takes its
+requirement from the workspace's root manifest, and counts as development-only
+or not by the section the member puts it in. What the root offers and no member
+takes is not a dependency.
+
 `monolit deps --suggest` lists what could be tidied: git pins that have fallen
 behind or are missing, one package required in different ways by different
 repos, repos that depend on each other in a circle, and outside packages

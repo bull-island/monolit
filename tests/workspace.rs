@@ -2676,6 +2676,49 @@ fn deps_shows_the_git_pin_and_how_far_it_has_fallen_behind() {
 }
 
 #[test]
+fn a_dependency_only_development_needs_is_marked_wherever_it_is_named() {
+    let fixture = Fixture::synced();
+    // A repo of end-to-end tests: it drives the frontend, and ships nothing that needs it.
+    fixture.add_repo(
+        "e2e",
+        &[(
+            "package.json",
+            r#"{"name": "e2e", "devDependencies": {"frontend": "^0.1.0"}}"#,
+        )],
+    );
+    monolit(&fixture.ws, &["sync"]);
+
+    let output = monolit(&fixture.ws, &["deps"]);
+    assert!(
+        row(&output, "e2e").ends_with("npm version ^0.1.0, dev only"),
+        "{output}"
+    );
+    assert!(!row(&output, "backend").contains("dev only"), "{output}");
+
+    let index = fixture.read("CLAUDE.md");
+    assert!(
+        index.contains("- `e2e/` uses `frontend/` (dev only)\n"),
+        "{index}"
+    );
+    let e2e = fixture.read(".claude/rules/monolit-e2e.md");
+    assert!(
+        e2e.contains(
+            "- Depends on `frontend/` for `frontend`, by released version. A development dependency: tests and tooling use it, the shipped code does not.\n"
+        ),
+        "{e2e}"
+    );
+    let frontend = fixture.read(".claude/rules/monolit-frontend.md");
+    assert!(
+        frontend.contains("- Used by `e2e/` (`frontend`, dev only). Changing"),
+        "{frontend}"
+    );
+
+    // Its tests are what the dependency is for, so a change in the frontend still reaches them.
+    let plan = monolit(&fixture.ws, &["test", "--dry-run", "frontend"]);
+    assert!(row(&plan, "e2e").contains("depends on frontend"), "{plan}");
+}
+
+#[test]
 fn the_map_says_how_the_repos_connect() {
     let fixture = Fixture::synced();
     fixture.declare_artifact("command = \"cat README.md\"");

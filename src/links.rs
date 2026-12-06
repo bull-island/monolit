@@ -78,6 +78,8 @@ pub struct Dependency {
     pub ecosystem: Ecosystem,
     pub name: String,
     pub requirement: Requirement,
+    /// Needed only to develop or test the consumer, not to build or run it.
+    pub dev: bool,
     /// The build file that declares it, relative to the repo root.
     pub declared_in: String,
 }
@@ -100,6 +102,13 @@ pub struct Link {
     pub dependency: Dependency,
 }
 
+impl Link {
+    /// The two repos it joins: (producer, consumer).
+    pub fn edge(&self) -> (&str, &str) {
+        (&self.producer, &self.consumer)
+    }
+}
+
 // ---- reading build files ----
 
 /// Directories whose build files describe fixtures, examples or third-party code, not the repo itself.
@@ -116,19 +125,18 @@ const NOT_THE_REPO: [&str; 9] = [
 ];
 
 pub fn scan(tree: &mut Tree) -> Packages {
-    let build_files: Vec<String> = tree
+    let paths: Vec<String> = tree
         .files()
         .keys()
         .filter(|path| is_build_file(path))
         .cloned()
         .collect();
-    let mut packages = Packages::default();
-    for path in build_files {
-        if let Some(text) = tree.read_text(&path) {
-            read_build_file(&path, &text, &mut packages);
-        }
-    }
-    packages
+    let files: Vec<(String, String)> = paths
+        .into_iter()
+        .filter_map(|path| Some((tree.read_text(&path)?, path)))
+        .map(|(text, path)| (path, text))
+        .collect();
+    read_build_files(&files)
 }
 
 fn is_build_file(path: &str) -> bool {
@@ -137,103 +145,188 @@ fn is_build_file(path: &str) -> bool {
         && !dirs.split('/').any(|dir| NOT_THE_REPO.contains(&dir))
 }
 
-fn read_build_file(path: &str, text: &str, packages: &mut Packages) {
-    let (dir, file) = path.rsplit_once('/').unwrap_or(("", path));
-    let (ecosystem, name, requirements) = match file {
-        "Cargo.toml" => cargo(text),
-        "package.json" => npm(text),
-        _ => python(text),
-    };
-    if let Some(name) = name {
-        packages.provides.insert((ecosystem, name), dir.to_string());
+/// What a Cargo workspace's root manifest holds for its members to inherit
+/// with `workspace = true`, and the file that says so.
+struct Shared<'a> {
+    declared_in: &'a str,
+    dependencies: toml::Table,
+}
+
+/// What a repo's build files, each a path and its text, publish and require.
+fn read_build_files(files: &[(String, String)]) -> Packages {
+    let shared: BTreeMap<&str, Shared> = files
+        .iter()
+        .filter(|(path, _)| path.ends_with("Cargo.toml"))
+        .filter_map(|(path, text)| {
+            let manifest: toml::Table = toml::from_str(text).ok()?;
+            let dependencies = manifest.get("workspace")?.get("dependencies")?.as_table()?;
+            let shared = Shared {
+                declared_in: path,
+                dependencies: dependencies.clone(),
+            };
+            Some((directory(path), shared))
+        })
+        .collect();
+
+    let mut packages = Packages::default();
+    for (path, text) in files {
+        let dir = directory(path);
+        let (ecosystem, (name, required)) = match &path[path.rfind('/').map_or(0, |at| at + 1)..] {
+            "Cargo.toml" => (Ecosystem::Cargo, cargo(text, workspace_of(&shared, dir))),
+            "package.json" => (Ecosystem::Npm, npm(text)),
+            _ => (Ecosystem::Python, python(text)),
+        };
+        if let Some(name) = name {
+            packages.provides.insert((ecosystem, name), dir.to_string());
+        }
+        for required in required {
+            packages.depends.push(Dependency {
+                ecosystem,
+                name: required.name,
+                requirement: required.requirement,
+                dev: required.dev,
+                declared_in: required.declared_in.unwrap_or(path).to_string(),
+            });
+        }
     }
-    for (name, requirement) in requirements {
-        packages.depends.push(Dependency {
-            ecosystem,
-            name,
-            requirement,
-            declared_in: path.to_string(),
-        });
+    packages
+}
+
+/// The directory a build file is in, relative to the repo root: `` at the top.
+fn directory(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(dir, _)| dir)
+}
+
+/// The shared table a manifest in `dir` inherits from: that of the nearest
+/// workspace root at or above it.
+fn workspace_of<'a, 'b>(
+    shared: &'a BTreeMap<&str, Shared<'b>>,
+    mut dir: &str,
+) -> Option<&'a Shared<'b>> {
+    loop {
+        if let Some(found) = shared.get(dir) {
+            return Some(found);
+        }
+        if dir.is_empty() {
+            return None;
+        }
+        dir = directory(dir);
     }
 }
 
-/// What a build file says: its ecosystem, the package it defines, and what it requires.
-type BuildFile = (Ecosystem, Option<String>, Vec<(String, Requirement)>);
+/// One thing a build file requires.
+struct Required<'a> {
+    name: String,
+    requirement: Requirement,
+    dev: bool,
+    /// The file that states the requirement, where that is not the one requiring it.
+    declared_in: Option<&'a str>,
+}
 
-fn cargo(text: &str) -> BuildFile {
+/// What a build file says: the package it defines, and what it requires.
+type BuildFile<'a> = (Option<String>, Vec<Required<'a>>);
+
+fn cargo<'a>(text: &str, shared: Option<&Shared<'a>>) -> BuildFile<'a> {
     let manifest: toml::Table = toml::from_str(text).unwrap_or_default();
     let name = manifest
         .get("package")
         .and_then(|package| package.get("name"))
         .and_then(Value::as_str);
 
-    const SECTIONS: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
-    let mut tables: Vec<&Value> = SECTIONS
-        .iter()
-        .filter_map(|section| manifest.get(*section))
-        .collect();
-    tables.extend(
-        manifest
-            .get("workspace")
-            .and_then(|workspace| workspace.get("dependencies")),
-    );
+    let mut tables: Vec<(&toml::Table, bool)> = cargo_sections(&manifest).collect();
     for target in manifest
         .get("target")
         .and_then(Value::as_table)
         .into_iter()
         .flat_map(|targets| targets.values())
+        .filter_map(Value::as_table)
     {
-        tables.extend(SECTIONS.iter().filter_map(|section| target.get(section)));
+        tables.extend(cargo_sections(target));
     }
 
-    let mut requirements = Vec::new();
-    for (key, value) in tables.into_iter().filter_map(Value::as_table).flatten() {
-        let text = |field: &str| value.get(field).and_then(Value::as_str).map(str::to_string);
-        let requirement = if let Some(spec) = value.as_str() {
-            Requirement::Version {
-                spec: spec.to_string(),
-                registry: None,
-            }
-        } else if let Some(url) = text("git") {
-            Requirement::Git {
-                url,
-                rev: text("rev"),
-                reference: text("tag").or(text("branch")),
-            }
-        } else if let Some(spec) = text("version") {
-            Requirement::Version {
-                spec,
-                registry: text("registry"),
-            }
-        } else {
-            // A path dependency stays inside the repo; `workspace = true` repeats the workspace table.
-            continue;
-        };
-        requirements.push((text("package").unwrap_or(key.clone()), requirement));
-    }
-    (Ecosystem::Cargo, name.map(str::to_string), requirements)
-}
-
-fn npm(text: &str) -> BuildFile {
-    let manifest: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
-    let mut requirements = Vec::new();
-    for section in [
-        "dependencies",
-        "devDependencies",
-        "peerDependencies",
-        "optionalDependencies",
-    ] {
-        for (name, spec) in manifest[section].as_object().into_iter().flatten() {
-            if let Some(requirement) = spec.as_str().and_then(npm_requirement) {
-                requirements.push((name.clone(), requirement));
+    let mut required = Vec::new();
+    for (table, dev) in tables {
+        for (key, value) in table {
+            // `workspace = true` leaves the requirement to the workspace's root manifest.
+            let inherited = value.get("workspace").and_then(Value::as_bool) == Some(true);
+            let stated = match shared.filter(|_| inherited) {
+                Some(shared) => shared.dependencies.get(key).map(|value| (value, shared)),
+                None => None,
+            };
+            let (value, declared_in) = match stated {
+                Some((value, shared)) => (value, Some(shared.declared_in)),
+                None => (value, None),
+            };
+            if let Some((name, requirement)) = cargo_requirement(key, value) {
+                required.push(Required {
+                    name,
+                    requirement,
+                    dev,
+                    declared_in,
+                });
             }
         }
     }
-    (
-        Ecosystem::Npm,
-        manifest["name"].as_str().map(str::to_string),
-        requirements,
-    )
+    (name.map(str::to_string), required)
+}
+
+/// The dependency tables of a manifest, or of one of its targets, each with
+/// whether it is for development only. A build dependency is needed to build.
+fn cargo_sections(table: &toml::Table) -> impl Iterator<Item = (&toml::Table, bool)> {
+    [
+        ("dependencies", false),
+        ("dev-dependencies", true),
+        ("build-dependencies", false),
+    ]
+    .into_iter()
+    .filter_map(|(section, dev)| Some((table.get(section)?.as_table()?, dev)))
+}
+
+/// The package one entry of a Cargo dependency table asks for, and how.
+/// `None` for a path dependency, which stays inside the repo.
+fn cargo_requirement(key: &str, value: &Value) -> Option<(String, Requirement)> {
+    let text = |field: &str| value.get(field).and_then(Value::as_str).map(str::to_string);
+    let requirement = if let Some(spec) = value.as_str() {
+        Requirement::Version {
+            spec: spec.to_string(),
+            registry: None,
+        }
+    } else if let Some(url) = text("git") {
+        Requirement::Git {
+            url,
+            rev: text("rev"),
+            reference: text("tag").or(text("branch")),
+        }
+    } else {
+        Requirement::Version {
+            spec: text("version")?,
+            registry: text("registry"),
+        }
+    };
+    Some((text("package").unwrap_or(key.to_string()), requirement))
+}
+
+fn npm(text: &str) -> BuildFile<'static> {
+    let manifest: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+    let mut required = Vec::new();
+    for (section, dev) in [
+        ("dependencies", false),
+        ("devDependencies", true),
+        ("peerDependencies", false),
+        ("optionalDependencies", false),
+    ] {
+        for (name, spec) in manifest[section].as_object().into_iter().flatten() {
+            if let Some(requirement) = spec.as_str().and_then(npm_requirement) {
+                required.push(Required {
+                    name: name.clone(),
+                    requirement,
+                    dev,
+                    declared_in: None,
+                });
+            }
+        }
+    }
+    (manifest["name"].as_str().map(str::to_string), required)
 }
 
 fn npm_requirement(spec: &str) -> Option<Requirement> {
@@ -259,7 +352,11 @@ fn npm_requirement(spec: &str) -> Option<Requirement> {
     })
 }
 
-fn python(text: &str) -> BuildFile {
+/// Extras that hold what a project is developed with, by a convention older
+/// than dependency groups. Any other extra is an optional part of the package.
+const DEV_EXTRAS: [&str; 6] = ["dev", "test", "tests", "testing", "docs", "lint"];
+
+fn python(text: &str) -> BuildFile<'static> {
     let manifest: toml::Table = toml::from_str(text).unwrap_or_default();
     let project = manifest.get("project");
     let tool = |name: &str| manifest.get("tool").and_then(|tool| tool.get(name));
@@ -268,20 +365,19 @@ fn python(text: &str) -> BuildFile {
         .and_then(|table| table.get("name"))
         .and_then(Value::as_str);
 
-    // PEP 508 strings: the main list, the optional extras and the dependency groups.
-    let mut specs: Vec<&str> =
-        strings(project.and_then(|project| project.get("dependencies"))).collect();
-    let grouped = [
-        project.and_then(|project| project.get("optional-dependencies")),
-        manifest.get("dependency-groups"),
-    ];
-    for group in grouped
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_table)
-        .flat_map(|groups| groups.values())
+    // PEP 508 strings, each with whether it is for development only: the main
+    // list, the optional extras and the dependency groups.
+    let mut specs: Vec<(&str, bool)> =
+        strings(project.and_then(|project| project.get("dependencies")))
+            .map(|spec| (spec, false))
+            .collect();
+    for (extra, group) in entries(project.and_then(|project| project.get("optional-dependencies")))
     {
-        specs.extend(strings(Some(group)));
+        let dev = DEV_EXTRAS.contains(&python_name(extra).as_str());
+        specs.extend(strings(Some(group)).map(|spec| (spec, dev)));
+    }
+    for (_, group) in entries(manifest.get("dependency-groups")) {
+        specs.extend(strings(Some(group)).map(|spec| (spec, true)));
     }
 
     // uv keeps git sources in a table beside the dependency lists.
@@ -295,10 +391,15 @@ fn python(text: &str) -> BuildFile {
             .1;
         git_table(source)
     };
-    let mut requirements = Vec::new();
-    for spec in specs {
+    let mut required = Vec::new();
+    for (spec, dev) in specs {
         let (name, requirement) = pep508(spec);
-        requirements.push((name.clone(), uv_git(&name).unwrap_or(requirement)));
+        required.push(Required {
+            requirement: uv_git(&name).unwrap_or(requirement),
+            name,
+            dev,
+            declared_in: None,
+        });
     }
     for (key, value) in tool("poetry")
         .and_then(|poetry| poetry.get("dependencies"))
@@ -314,10 +415,20 @@ fn python(text: &str) -> BuildFile {
             registry: None,
         }));
         if let Some(requirement) = requirement.filter(|_| key != "python") {
-            requirements.push((python_name(key), requirement));
+            required.push(Required {
+                name: python_name(key),
+                requirement,
+                dev: false,
+                declared_in: None,
+            });
         }
     }
-    (Ecosystem::Python, name.map(python_name), requirements)
+    (name.map(python_name), required)
+}
+
+/// The entries of a TOML table; anything else yields nothing.
+fn entries(table: Option<&Value>) -> impl Iterator<Item = (&String, &Value)> {
+    table.and_then(Value::as_table).into_iter().flatten()
 }
 
 /// The string items of a TOML array; anything else yields nothing.
@@ -403,25 +514,31 @@ pub fn resolve(repos: &[(&str, &Packages)]) -> Vec<Link> {
             else {
                 continue;
             };
+            if producer == consumer {
+                continue;
+            }
             // Several crates of one repo often require the same package the same way; one link says it.
-            let repeated = links.iter().any(|link| {
+            let repeated = links.iter_mut().find(|link| {
                 link.consumer == *consumer
                     && link.dependency.name == dependency.name
                     && link.dependency.requirement == dependency.requirement
             });
-            if producer != consumer && !repeated {
-                let producer_path = if dir.is_empty() {
-                    producer.to_string()
-                } else {
-                    format!("{producer}/{dir}")
-                };
-                links.push(Link {
-                    consumer: consumer.to_string(),
-                    producer: producer.to_string(),
-                    producer_path,
-                    dependency: dependency.clone(),
-                });
+            if let Some(link) = repeated {
+                // For development only if every one of them takes it so.
+                link.dependency.dev &= dependency.dev;
+                continue;
             }
+            let producer_path = if dir.is_empty() {
+                producer.to_string()
+            } else {
+                format!("{producer}/{dir}")
+            };
+            links.push(Link {
+                consumer: consumer.to_string(),
+                producer: producer.to_string(),
+                producer_path,
+                dependency: dependency.clone(),
+            });
         }
     }
     links
@@ -466,6 +583,26 @@ pub fn repo_of(path: &str) -> &str {
     path.split('/').next().unwrap_or_default()
 }
 
+/// `seeds` and every repo that depends on one of them, however indirectly.
+/// Each edge is (producer, consumer).
+pub fn downstream<'a>(
+    seeds: impl Iterator<Item = &'a str>,
+    edges: &BTreeSet<(&'a str, &'a str)>,
+) -> BTreeSet<&'a str> {
+    let mut selected: BTreeSet<&str> = seeds.collect();
+    loop {
+        let before = selected.len();
+        for (producer, consumer) in edges {
+            if selected.contains(producer) {
+                selected.insert(consumer);
+            }
+        }
+        if selected.len() == before {
+            return selected;
+        }
+    }
+}
+
 /// The order to merge `repos` in: a producer before its consumers. `None` when
 /// none of them depends on another, so the order does not matter.
 pub fn merge_order(
@@ -473,9 +610,13 @@ pub fn merge_order(
     links: &[Link],
     artifacts: &[ArtifactSpec],
 ) -> Option<Vec<String>> {
+    let among = |producer: &str, consumer: &str| {
+        producer != consumer && repos.contains(&producer) && repos.contains(&consumer)
+    };
     let mut edges: BTreeSet<(&str, &str)> = links
         .iter()
-        .map(|link| (link.producer.as_str(), link.consumer.as_str()))
+        .filter(|link| !link.dependency.dev)
+        .map(Link::edge)
         .collect();
     for artifact in artifacts {
         edges.extend(
@@ -485,9 +626,19 @@ pub fn merge_order(
                 .map(|copy| (artifact.from.as_str(), repo_of(copy))),
         );
     }
-    edges.retain(|(producer, consumer)| {
-        producer != consumer && repos.contains(producer) && repos.contains(consumer)
-    });
+    edges.retain(|(producer, consumer)| among(producer, consumer));
+    // What is needed only to develop a repo orders it after its producer too,
+    // but gives way where what the repos build and run with says the opposite.
+    for (producer, consumer) in links
+        .iter()
+        .filter(|link| link.dependency.dev)
+        .map(Link::edge)
+    {
+        let opposite = downstream([consumer].into_iter(), &edges).contains(producer);
+        if among(producer, consumer) && !opposite {
+            edges.insert((producer, consumer));
+        }
+    }
     if edges.is_empty() {
         return None;
     }
@@ -509,6 +660,9 @@ pub fn merge_order(
 }
 
 // ---- describing the graph, for the map ----
+
+/// How a connection that only development needs is marked, wherever one is named.
+const DEV_ONLY: &str = "dev only";
 
 /// A git requirement is worth spelling out: its consumer sees a change only once the pin moves.
 fn pin_note(link: &Link) -> Option<String> {
@@ -537,21 +691,30 @@ fn artifact_output(artifact: &ArtifactSpec) -> String {
 /// Every connection in the workspace, for the index: one line per consuming
 /// repo and one per artifact. Package-level detail is `monolit deps`' job.
 pub fn describe_all(links: &[Link], artifacts: &[ArtifactSpec]) -> Vec<String> {
-    let mut consumers: BTreeMap<&str, BTreeMap<&str, Option<String>>> = BTreeMap::new();
+    // Per consumer and producer: the pin, and whether only development needs any of it.
+    let mut consumers: BTreeMap<&str, BTreeMap<&str, (Option<String>, bool)>> = BTreeMap::new();
     for link in links {
-        let pin = consumers
+        let (pin, dev) = consumers
             .entry(&link.consumer)
             .or_default()
             .entry(&link.producer)
-            .or_default();
+            .or_insert((None, true));
         *pin = pin.take().or(pin_note(link));
+        *dev &= link.dependency.dev;
     }
     let uses = consumers.into_iter().map(|(consumer, producers)| {
         let producers: Vec<String> = producers
             .into_iter()
-            .map(|(producer, pin)| match pin {
-                Some(pin) => format!("`{producer}/` ({pin})"),
-                None => format!("`{producer}/`"),
+            .map(|(producer, (pin, dev))| {
+                let notes: Vec<&str> = pin
+                    .as_deref()
+                    .into_iter()
+                    .chain(dev.then_some(DEV_ONLY))
+                    .collect();
+                match notes.as_slice() {
+                    [] => format!("`{producer}/`"),
+                    notes => format!("`{producer}/` ({})", notes.join(", ")),
+                }
             })
             .collect();
         format!("`{consumer}/` uses {}", producers.join(", "))
@@ -590,25 +753,41 @@ pub fn describe_for(repo: &str, links: &[Link], artifacts: &[ArtifactSpec]) -> V
                 ))
             })
             .collect();
-        lines.push(if pins.is_empty() {
+        let mut line = if pins.is_empty() {
             format!("Depends on `{producer}/` for {packages}, by released version.")
         } else {
             let pins = pins.into_iter().collect::<Vec<_>>().join("; ");
-            format!("Depends on `{producer}/` for {packages} ({pins}). A change there reaches this repo only when the pin is moved.")
-        });
+            format!(
+                "Depends on `{producer}/` for {packages} ({pins}). A change there reaches this repo only when the pin is moved."
+            )
+        };
+        if group.iter().all(|link| link.dependency.dev) {
+            line.push_str(
+                " A development dependency: tests and tooling use it, the shipped code does not.",
+            );
+        }
+        lines.push(line);
     }
 
-    let mut consumers: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let mut consumers: BTreeMap<&str, (BTreeSet<&str>, bool)> = BTreeMap::new();
     for link in links.iter().filter(|link| link.producer == repo) {
-        consumers
+        let (packages, dev) = consumers
             .entry(&link.consumer)
-            .or_default()
-            .insert(&link.dependency.name);
+            .or_insert((BTreeSet::new(), true));
+        packages.insert(&link.dependency.name);
+        *dev &= link.dependency.dev;
     }
     if !consumers.is_empty() {
         let users: Vec<String> = consumers
             .into_iter()
-            .map(|(consumer, packages)| format!("`{consumer}/` ({})", code_list(packages)))
+            .map(|(consumer, (packages, dev))| {
+                let dev = if dev {
+                    format!(", {DEV_ONLY}")
+                } else {
+                    String::new()
+                };
+                format!("`{consumer}/` ({}{dev})", code_list(packages))
+            })
             .collect();
         lines.push(format!(
             "Used by {}. Changing the public interface of those packages affects them.",
@@ -645,7 +824,7 @@ pub fn deps(ws: &Workspace) -> Result<()> {
     if !links.is_empty() {
         let lock = ws.lock()?;
         // One row per package a repo uses: its member crates often ask for it in different ways.
-        let mut requirements: BTreeMap<[&str; 4], Vec<String>> = BTreeMap::new();
+        let mut requirements: BTreeMap<[&str; 4], (Vec<String>, bool)> = BTreeMap::new();
         for link in &links {
             let mut how = link.dependency.requirement.describe().replace('`', "");
             if let Requirement::Git { rev: Some(rev), .. } = &link.dependency.requirement {
@@ -666,19 +845,25 @@ pub fn deps(ws: &Workspace) -> Result<()> {
                 link.producer_path.as_str(),
                 link.dependency.ecosystem.label(),
             ];
-            let seen = requirements.entry(key).or_default();
+            let (seen, dev) = requirements.entry(key).or_insert((Vec::new(), true));
             if !seen.contains(&how) {
                 seen.push(how);
             }
+            *dev &= link.dependency.dev;
         }
         let rows: Vec<[String; 4]> = requirements
             .into_iter()
-            .map(|([consumer, package, from, ecosystem], how)| {
+            .map(|([consumer, package, from, ecosystem], (how, dev))| {
+                let dev = if dev {
+                    format!(", {DEV_ONLY}")
+                } else {
+                    String::new()
+                };
                 [
                     consumer.to_string(),
                     package.to_string(),
                     from.to_string(),
-                    format!("{ecosystem} {}", how.join("; ")),
+                    format!("{ecosystem} {}{dev}", how.join("; ")),
                 ]
             })
             .collect();
@@ -832,16 +1017,25 @@ mod tests {
     }
 
     fn packages(files: &[(&str, &str)]) -> Packages {
-        let mut packages = Packages::default();
-        for (path, text) in files.iter().filter(|(path, _)| is_build_file(path)) {
-            read_build_file(path, text, &mut packages);
-        }
-        packages
+        let files: Vec<(String, String)> = files
+            .iter()
+            .filter(|(path, _)| is_build_file(path))
+            .map(|(path, text)| (path.to_string(), text.to_string()))
+            .collect();
+        read_build_files(&files)
+    }
+
+    /// How `name` is required, and whether for development only.
+    fn found(required: &[Required], name: &str) -> Option<(Requirement, bool)> {
+        required
+            .iter()
+            .find(|required| required.name == name)
+            .map(|required| (required.requirement.clone(), required.dev))
     }
 
     #[test]
     fn cargo_requirements_cover_versions_pins_renames_and_targets() {
-        let (_, name, requirements) = cargo(
+        let (name, required) = cargo(
             r#"
 [package]
 name = "backend"
@@ -860,17 +1054,20 @@ proptest = { version = "1.4", features = ["std"] }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[build-dependencies]
+cc = "1"
+
+[target.'cfg(windows)'.dev-dependencies]
+winapi = "0.3"
+
 [workspace.dependencies]
 tokio = "1"
 "#,
+            None,
         );
         assert_eq!(name.as_deref(), Some("backend"));
-        let find = |name: &str| {
-            requirements
-                .iter()
-                .find(|(dep, _)| dep == name)
-                .map(|(_, requirement)| requirement.clone())
-        };
+        let find = |name: &str| found(&required, name).map(|(requirement, _)| requirement);
+        let dev = |name: &str| found(&required, name).map(|(_, dev)| dev);
         assert_eq!(find("serde"), Some(version("1")));
         assert_eq!(
             find("shared-lib"),
@@ -897,13 +1094,24 @@ tokio = "1"
         );
         assert_eq!(find("proptest"), Some(version("1.4")));
         assert_eq!(find("libc"), Some(version("0.2")));
-        assert_eq!(find("tokio"), Some(version("1")));
+        assert_eq!(
+            find("tokio"),
+            None,
+            "what a workspace offers is required only where a member takes it"
+        );
         assert_eq!(
             find("inner"),
             None,
             "path dependencies stay inside the repo"
         );
-        assert_eq!(find("inherited"), None);
+        assert_eq!(find("inherited"), None, "no workspace offers it");
+
+        // Only what tests and tooling need is for development; a build script's needs are not.
+        assert_eq!(dev("serde"), Some(false));
+        assert_eq!(dev("libc"), Some(false));
+        assert_eq!(dev("cc"), Some(false));
+        assert_eq!(dev("proptest"), Some(true));
+        assert_eq!(dev("winapi"), Some(true));
         assert_eq!(
             find("renamed"),
             None,
@@ -912,8 +1120,74 @@ tokio = "1"
     }
 
     #[test]
+    fn a_cargo_workspace_member_takes_its_requirement_from_the_root_manifest() {
+        let root = r#"
+[workspace]
+members = ["crates/*"]
+
+[workspace.dependencies]
+acme-core = { git = "https://example.com/acme/core.git", rev = "abc123" }
+acme-testkit = "2"
+nobody-takes-this = "1"
+"#;
+        let api = "[package]\nname = \"api\"\n[dependencies]\nacme-core = { workspace = true, features = [\"serde\"] }\n[dev-dependencies]\nacme-testkit.workspace = true\n";
+        let cli =
+            "[package]\nname = \"cli\"\n[dev-dependencies]\nacme-core = { workspace = true }\n";
+        // A workspace of its own further down inherits from its own root, not the outer one.
+        let inner = "[workspace]\n[workspace.dependencies]\nacme-core = \"9\"\n[package]\nname = \"inner\"\n[dependencies]\nacme-core.workspace = true\n";
+        let repo = packages(&[
+            ("Cargo.toml", root),
+            ("crates/api/Cargo.toml", api),
+            ("crates/cli/Cargo.toml", cli),
+            ("tools/inner/Cargo.toml", inner),
+        ]);
+        let taken: Vec<(&str, String, bool, &str)> = repo
+            .depends()
+            .iter()
+            .map(|dependency| {
+                (
+                    dependency.name.as_str(),
+                    dependency.requirement.describe(),
+                    dependency.dev,
+                    dependency.declared_in.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            taken,
+            [
+                // The pin is written in the root manifest, so that is where to move it.
+                (
+                    "acme-core",
+                    "git pin `abc123`".to_string(),
+                    false,
+                    "Cargo.toml"
+                ),
+                (
+                    "acme-testkit",
+                    "version `2`".to_string(),
+                    true,
+                    "Cargo.toml"
+                ),
+                (
+                    "acme-core",
+                    "git pin `abc123`".to_string(),
+                    true,
+                    "Cargo.toml"
+                ),
+                (
+                    "acme-core",
+                    "version `9`".to_string(),
+                    false,
+                    "tools/inner/Cargo.toml"
+                ),
+            ]
+        );
+    }
+
+    #[test]
     fn npm_requirements_tell_registry_versions_from_git_and_local_ones() {
-        let (_, name, requirements) = npm(r#"{
+        let (name, required) = npm(r#"{
   "name": "@acme/web",
   "dependencies": {
     "@acme/ui-kit": "^1.2.0",
@@ -923,15 +1197,15 @@ tokio = "1"
     "local": "workspace:*",
     "sibling": "file:../sibling"
   },
-  "devDependencies": { "typescript": "~5.4" }
+  "devDependencies": { "typescript": "~5.4" },
+  "peerDependencies": { "react": "^18" }
 }"#);
         assert_eq!(name.as_deref(), Some("@acme/web"));
-        let find = |name: &str| {
-            requirements
-                .iter()
-                .find(|(dep, _)| dep == name)
-                .map(|(_, requirement)| requirement.clone())
-        };
+        let find = |name: &str| found(&required, name).map(|(requirement, _)| requirement);
+        let dev = |name: &str| found(&required, name).map(|(_, dev)| dev);
+        assert_eq!(dev("@acme/ui-kit"), Some(false));
+        assert_eq!(dev("typescript"), Some(true));
+        assert_eq!(dev("react"), Some(false), "a peer is used by what ships");
         assert_eq!(find("@acme/ui-kit"), Some(version("^1.2.0")));
         assert_eq!(
             find("pinned"),
@@ -953,7 +1227,7 @@ tokio = "1"
 
     #[test]
     fn python_requirements_cover_pep508_uv_sources_and_poetry() {
-        let (_, name, requirements) = python(
+        let (name, required) = python(
             r#"
 [project]
 name = "Py_Client"
@@ -967,6 +1241,7 @@ dependencies = [
 
 [project.optional-dependencies]
 docs = ["sphinx"]
+fast = ["orjson>=3"]
 
 [dependency-groups]
 dev = ["pytest>=8", { include-group = "docs" }]
@@ -976,12 +1251,16 @@ sourced_pkg = { git = "https://example.com/acme/sourced.git", rev = "abc" }
 "#,
         );
         assert_eq!(name.as_deref(), Some("py-client"));
-        let find = |name: &str| {
-            requirements
-                .iter()
-                .find(|(dep, _)| dep == name)
-                .map(|(_, requirement)| requirement.clone())
-        };
+        let find = |name: &str| found(&required, name).map(|(requirement, _)| requirement);
+        let dev = |name: &str| found(&required, name).map(|(_, dev)| dev);
+        assert_eq!(dev("requests"), Some(false));
+        assert_eq!(dev("pytest"), Some(true), "a dependency group");
+        assert_eq!(dev("sphinx"), Some(true), "an extra named for development");
+        assert_eq!(
+            dev("orjson"),
+            Some(false),
+            "any other extra is part of the package"
+        );
         assert_eq!(find("requests"), Some(version(">=2.31")));
         assert_eq!(find("acme-models"), Some(version(">=1.0,<2")));
         assert_eq!(
@@ -1011,20 +1290,22 @@ sourced_pkg = { git = "https://example.com/acme/sourced.git", rev = "abc" }
         assert_eq!(find("sphinx"), Some(version("")));
         assert_eq!(find("pytest"), Some(version(">=8")));
 
-        let (_, name, requirements) = python(
+        let (name, required) = python(
             "[tool.poetry]\nname = \"legacy\"\n\n[tool.poetry.dependencies]\npython = \"^3.11\"\nacme-models = \"^1.0\"\npinned = { git = \"https://example.com/p.git\", tag = \"v1\" }\n",
         );
         assert_eq!(name.as_deref(), Some("legacy"));
+        assert_eq!(required.len(), 2, "the interpreter is not a dependency");
         assert_eq!(
-            requirements.len(),
-            2,
-            "the interpreter is not a dependency: {requirements:?}"
+            found(&required, "acme-models"),
+            Some((version("^1.0"), false))
         );
-        assert!(requirements.contains(&("acme-models".to_string(), version("^1.0"))));
-        assert!(requirements.contains(&(
-            "pinned".to_string(),
-            git_pin("https://example.com/p.git", None, Some("v1"))
-        )));
+        assert_eq!(
+            found(&required, "pinned"),
+            Some((
+                git_pin("https://example.com/p.git", None, Some("v1")),
+                false
+            ))
+        );
     }
 
     #[test]
@@ -1063,6 +1344,26 @@ sourced_pkg = { git = "https://example.com/acme/sourced.git", rev = "abc" }
         );
         assert_eq!(links[0].producer_path, "lib/crates/core");
         assert_eq!(links[0].dependency.declared_in, "Cargo.toml");
+        assert!(!links[0].dependency.dev);
+    }
+
+    #[test]
+    fn a_link_is_for_development_only_when_every_declaration_of_it_is() {
+        let lib = packages(&[("Cargo.toml", "[package]\nname = \"acme-core\"\n")]);
+        let tests_with_it = "[package]\nname = \"checks\"\n[dev-dependencies]\nacme-core = \"1\"\n";
+        let ships_with_it = "[package]\nname = \"api\"\n[dependencies]\nacme-core = \"1\"\n";
+        let only_tests = packages(&[("Cargo.toml", tests_with_it)]);
+        let both = packages(&[
+            ("checks/Cargo.toml", tests_with_it),
+            ("crates/api/Cargo.toml", ships_with_it),
+        ]);
+
+        let links = resolve(&[("both", &both), ("lib", &lib), ("only-tests", &only_tests)]);
+        let dev: Vec<(&str, bool)> = links
+            .iter()
+            .map(|link| (link.consumer.as_str(), link.dependency.dev))
+            .collect();
+        assert_eq!(dev, [("both", false), ("only-tests", true)]);
     }
 
     fn link(consumer: &str, producer: &str) -> Link {
@@ -1074,9 +1375,29 @@ sourced_pkg = { git = "https://example.com/acme/sourced.git", rev = "abc" }
                 ecosystem: Ecosystem::Cargo,
                 name: producer.to_string(),
                 requirement: version("1"),
+                dev: false,
                 declared_in: "Cargo.toml".to_string(),
             },
         }
+    }
+
+    fn dev_link(consumer: &str, producer: &str) -> Link {
+        let mut link = link(consumer, producer);
+        link.dependency.dev = true;
+        link
+    }
+
+    #[test]
+    fn downstream_follows_dependencies_through_several_steps() {
+        let edges = BTreeSet::from([("lib", "api"), ("api", "web"), ("other", "tool")]);
+        assert_eq!(
+            downstream(["lib"].into_iter(), &edges),
+            BTreeSet::from(["api", "lib", "web"])
+        );
+        assert_eq!(
+            downstream(["web"].into_iter(), &edges),
+            BTreeSet::from(["web"])
+        );
     }
 
     fn artifact(from: &str, copies: &[&str]) -> ArtifactSpec {
@@ -1123,6 +1444,31 @@ sourced_pkg = { git = "https://example.com/acme/sourced.git", rev = "abc" }
     }
 
     #[test]
+    fn what_only_development_needs_orders_repos_unless_what_they_ship_says_otherwise() {
+        // A backend that tests itself with the client generated from it.
+        let tests_with = [dev_link("backend", "client")];
+        assert_eq!(
+            merge_order(&["backend", "client"], &tests_with, &[]).unwrap(),
+            ["client", "backend"],
+            "with nothing else to go on, the producer comes first"
+        );
+
+        let generated = [artifact("backend", &["client/openapi.json"])];
+        assert_eq!(
+            merge_order(&["backend", "client"], &tests_with, &generated).unwrap(),
+            ["backend", "client"],
+            "the client is made from the backend, so the backend goes first"
+        );
+
+        // Indirectly opposite, too: ui ships with client, client is made from backend.
+        let links = [dev_link("backend", "ui"), link("ui", "client")];
+        assert_eq!(
+            merge_order(&["backend", "client", "ui"], &links, &generated).unwrap(),
+            ["backend", "client", "ui"]
+        );
+    }
+
+    #[test]
     fn descriptions_say_what_a_change_will_affect() {
         let mut pinned = link("backend", "shared-lib");
         pinned.dependency.requirement = git_pin(
@@ -1161,6 +1507,52 @@ sourced_pkg = { git = "https://example.com/acme/sourced.git", rev = "abc" }
         assert_eq!(
             describe_all(&links, &artifacts)[0],
             "`backend/` uses `shared-lib/` (git pin `54bcc26`)"
+        );
+    }
+
+    #[test]
+    fn descriptions_mark_what_only_development_needs() {
+        let mut pinned = dev_link("backend", "testkit");
+        pinned.dependency.requirement = git_pin(
+            "https://example.com/testkit.git",
+            Some("54bcc26abbb1"),
+            None,
+        );
+        let links = [
+            pinned,
+            dev_link("backend", "client"),
+            link("ui", "client"),
+            // One package for tests and another to ship with: the connection is not dev only.
+            dev_link("ui", "testkit"),
+            {
+                let mut ships = link("ui", "testkit");
+                ships.dependency.name = "testkit-runtime".to_string();
+                ships
+            },
+        ];
+        assert_eq!(
+            describe_all(&links, &[]),
+            [
+                "`backend/` uses `client/` (dev only), `testkit/` (git pin `54bcc26`, dev only)",
+                "`ui/` uses `client/`, `testkit/`"
+            ]
+        );
+        assert_eq!(
+            describe_for("backend", &links, &[]),
+            [
+                "Depends on `client/` for `client`, by released version. A development dependency: tests and tooling use it, the shipped code does not.",
+                "Depends on `testkit/` for `testkit` (git pin `54bcc26` in `backend/Cargo.toml`). A change there reaches this repo only when the pin is moved. A development dependency: tests and tooling use it, the shipped code does not."
+            ]
+        );
+        assert_eq!(
+            describe_for("ui", &links, &[])[1],
+            "Depends on `testkit/` for `testkit`, `testkit-runtime`, by released version."
+        );
+        assert_eq!(
+            describe_for("client", &links, &[]),
+            [
+                "Used by `backend/` (`client`, dev only), `ui/` (`client`). Changing the public interface of those packages affects them."
+            ]
         );
     }
 
