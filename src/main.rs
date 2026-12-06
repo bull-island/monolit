@@ -34,7 +34,9 @@ mod unit;
 mod usage;
 mod uses;
 
+use std::any::Any;
 use std::collections::BTreeSet;
+use std::panic;
 use std::process::ExitCode;
 
 use anyhow::Result;
@@ -380,7 +382,20 @@ enum FeatureCommand {
     Finish { name: String },
 }
 
+/// What `print!` panics with once its reader has gone, as in `monolit find x | head -1`.
+fn reader_left(panic: &(dyn Any + Send)) -> bool {
+    panic.downcast_ref::<String>().is_some_and(|message| {
+        message.starts_with("failed printing to stdout") && message.contains("os error 32")
+    })
+}
+
 fn main() -> ExitCode {
+    let report = panic::take_hook();
+    panic::set_hook(Box::new(move |info| {
+        if !reader_left(info.payload()) {
+            report(info);
+        }
+    }));
     let definition = Cli::command();
     let matches = definition
         .clone()
@@ -398,10 +413,16 @@ fn main() -> ExitCode {
         });
     let typed = usage::typed(&definition, &matches);
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
-    let code = run(cli.command).unwrap_or_else(|error| {
-        eprintln!("error: {error:#}");
-        ExitCode::FAILURE
-    });
+    // Unwinding, not exiting, so that what a command holds is still cleaned up.
+    let code = match panic::catch_unwind(panic::AssertUnwindSafe(|| run(cli.command))) {
+        Ok(Ok(code)) => code,
+        Ok(Err(error)) => {
+            eprintln!("error: {error:#}");
+            ExitCode::FAILURE
+        }
+        Err(panic) if reader_left(panic.as_ref()) => ExitCode::SUCCESS,
+        Err(panic) => panic::resume_unwind(panic),
+    };
     usage::record(&typed, code == ExitCode::SUCCESS);
     code
 }

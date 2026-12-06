@@ -52,6 +52,21 @@ A session doing this keeps to three rules:
   repo goes into it: not into this file, a commit message or an issue. Where an
   entry asks for a report, it says exactly what the report may hold.
 
+## 2026-12-06, later
+
+### Changed
+
+- **A command piped into `head` ends quietly.** It used to end with a Rust
+  panic message once its reader stopped reading. Such a run is now counted by
+  `monolit usage` too; before, it was not recorded at all.
+- **`bench/score_seams.py` says why it stopped.** When
+  `monolit deps --seams --json` fails, the script prints monolit's own message
+  and no Python traceback.
+
+### After updating
+
+Nothing beyond the steps above.
+
 ## 2026-12-06
 
 Commits `d45f475` to `41553dc`.
@@ -121,8 +136,8 @@ spends no tokens.
    - With no ticket ids in the commits, leave `--ticket` out. Commits are then
      grouped by author and time, which is noisier.
    - `python3`, 3.11 or later, can stand in for `uv run --no-project`.
-   - If the script stops on `monolit deps --seams --json`, run that command by
-     itself to see why. The usual reason is that step 3 above was skipped.
+   - If the script stops, it says why. The usual reason is that step 3 above
+     was skipped.
 
 3. Show the owner the whole output. It names the repos, so it stays in the
    session.

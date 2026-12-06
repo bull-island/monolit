@@ -4618,6 +4618,25 @@ fn usage_lines(fixture: &Fixture) -> Vec<Value> {
 }
 
 #[test]
+fn a_reader_that_stops_reading_is_no_failure() {
+    let fixture = Fixture::synced();
+    let before = usage_lines(&fixture).len();
+    // `monolit find item | head -1`, once `head` has gone.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = run(Command::new(env!("CARGO_BIN_EXE_monolit"))
+        .current_dir(&fixture.ws)
+        .args(["find", "item"])
+        .stdout(writer));
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+    assert!(output.status.success());
+    let runs = usage_lines(&fixture);
+    assert_eq!(runs.len(), before + 1, "a run cut short is still a run");
+    assert_eq!(runs[before]["command"], "find");
+    assert_eq!(runs[before]["ok"], true);
+}
+
+#[test]
 fn every_run_in_a_workspace_is_recorded_by_command_and_caller_and_never_by_value() {
     let fixture = Fixture::synced();
     assert_eq!(

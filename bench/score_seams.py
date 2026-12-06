@@ -43,6 +43,7 @@ import argparse
 import json
 import re
 import subprocess
+import sys
 import tomllib
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -104,9 +105,15 @@ class Tally:
 
 
 def run(command: list[str], cwd: Path) -> str:
-    return subprocess.run(
-        command, cwd=cwd, check=True, capture_output=True, text=True
-    ).stdout
+    try:
+        done = subprocess.run(
+            command, cwd=cwd, check=False, capture_output=True, text=True
+        )
+    except FileNotFoundError:
+        sys.exit(f"{command[0]} is not installed, or not on PATH")
+    if done.returncode:
+        sys.exit(f"`{' '.join(command)}` failed in {cwd}:\n{done.stderr.strip()}")
+    return done.stdout
 
 
 def read_seams(
