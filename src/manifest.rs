@@ -43,6 +43,33 @@ pub struct Manifest {
     pub checks: ChecksSpec,
     #[serde(default)]
     pub workspace: WorkspaceSpec,
+    #[serde(default)]
+    pub sync: SyncSpec,
+}
+
+/// What `sync` does beyond fetching, and when an automatic one may move checkouts.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct SyncSpec {
+    /// Merge each repo's default branch from origin into the branch it works
+    /// on, when that branch is checked out with no uncommitted changes.
+    pub merge_default: bool,
+    /// An automatic sync leaves checkouts alone while any of these local ports
+    /// is listening: an app running from the clones.
+    pub hold_while_listening: Vec<u16>,
+    /// An automatic sync leaves checkouts alone until an agent has used no tool
+    /// in the workspace for this long.
+    pub quiet_minutes: u64,
+}
+
+impl Default for SyncSpec {
+    fn default() -> Self {
+        Self {
+            merge_default: false,
+            hold_while_listening: Vec::new(),
+            quiet_minutes: 15,
+        }
+    }
 }
 
 /// How the workspace is being worked in.

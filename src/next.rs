@@ -85,6 +85,18 @@ fn everything(ws: &Workspace) -> Result<Vec<String>> {
             }
         ));
     }
+    let relocked: Vec<&str> = cloned
+        .iter()
+        .filter(|status| status.locked_branch.is_some())
+        .map(|status| status.name.as_str())
+        .collect();
+    if !relocked.is_empty() {
+        lines.push(format!(
+            "{}: monolit.lock and the map describe another branch than monolit.toml names: `monolit sync {} --commit`",
+            names(&relocked),
+            relocked.join(" ")
+        ));
+    }
     for status in &cloned {
         if !status.both_sides.is_empty() {
             lines.push(format!(

@@ -31,6 +31,8 @@ const VERIFY_MARKER: &str = "hook verify";
 const SESSION_MARKER: &str = "hook session";
 /// The same, for prototype mode's refusal of new branches and worktrees.
 const BRANCH_MARKER: &str = "hook branch-guard";
+/// The same, for the mark each tool call leaves, which automatic syncs wait on.
+const ACTIVITY_MARKER: &str = "hook activity";
 /// The events monolit writes hooks for.
 const EVENTS: [&str; 3] = ["SessionStart", "Stop", "PreToolUse"];
 /// The workspace, as Claude Code tells every hook, and monolit as found on
@@ -95,6 +97,7 @@ fn is_ours(handler: &Value) -> bool {
             || command.contains(GUARD_MARKER)
             || command.contains(VERIFY_MARKER)
             || command.contains(BRANCH_MARKER)
+            || command.contains(ACTIVITY_MARKER)
             || command.contains(SESSION_MARKER)
     })
 }
@@ -184,6 +187,13 @@ pub struct Install {
     pub check: bool,
 }
 
+/// Whether automatic syncs here do more than fast-forward, so they wait for the
+/// agents to be quiet, which the activity hook tells them.
+fn waits_for_quiet(ws: &Workspace) -> bool {
+    let spec = &ws.manifest.sync;
+    spec.merge_default || !spec.hold_while_listening.is_empty()
+}
+
 /// Write the session-start sync, whichever after-turn hooks were asked for,
 /// and the hook the workspace's mode calls for, replacing earlier copies of
 /// all of them. Returns the settings file.
@@ -204,6 +214,14 @@ fn write(ws: &Workspace, options: &Install) -> Result<PathBuf> {
     }
     if test {
         groups(&mut settings, "Stop")?.push(after_turn_entry(CHECK_MARKER));
+    }
+    if waits_for_quiet(ws) {
+        // Every tool call marks the workspace busy, so an automatic sync moves nothing under it.
+        let mark = format!("cd {ROOT} && {EXE} {ACTIVITY_MARKER}");
+        groups(&mut settings, "PreToolUse")?.push(json!({
+            "matcher": "*",
+            "hooks": [{ "type": "command", "command": mark }],
+        }));
     }
     if ws.manifest.workspace.mode == Mode::Prototype {
         // The tool call arrives on stdin; exit status 2 refuses it.
@@ -249,6 +267,13 @@ pub fn install(ws: &Workspace, options: &Install) -> Result<()> {
     if ws.manifest.workspace.mode == Mode::Prototype {
         println!(
             "prototype mode: Claude's shell commands that would create a branch or worktree in a repo are refused"
+        );
+    }
+    if waits_for_quiet(ws) {
+        println!(
+            "each tool call Claude makes marks the workspace busy; a sync started by the hook or \
+             the schedule moves no checkout until it has been quiet for {} minute(s)",
+            ws.manifest.sync.quiet_minutes
         );
     }
     println!("log: {}", ws.root.join(LOG).display());

@@ -4012,3 +4012,233 @@ Outside packages at different major versions:
         )
     );
 }
+
+#[test]
+fn a_lock_on_another_branch_than_the_manifest_names_is_reported_until_synced() {
+    let fixture = Fixture::synced();
+    let backend = fixture.clone_dir("backend");
+    git(&backend, &["push", "--quiet", "origin", "main:dev"]);
+    git(&backend, &["fetch", "--quiet", "origin"]);
+    git(&backend, &["checkout", "--quiet", "--track", "origin/dev"]);
+    let manifest = fixture.read("monolit.toml");
+    let section = format!("[repos.backend]\nurl = \"{}\"\n", fixture.url("backend"));
+    assert!(manifest.contains(&section), "{manifest}");
+    fs::write(
+        fixture.ws.join("monolit.toml"),
+        manifest.replace(&section, &format!("{section}branch = \"dev\"\n")),
+    )
+    .unwrap();
+
+    // The default branch the clone came with holds no work, so it is not an extra.
+    let status = monolit(&fixture.ws, &["status"]);
+    assert!(
+        row(&status, "backend").ends_with("monolit.lock records main"),
+        "{status}"
+    );
+    assert!(
+        status.contains("\nmonolit.lock and the map describe another branch than monolit.toml names: `monolit sync backend --commit` records the right one\n"),
+        "{status}"
+    );
+    assert!(
+        monolit(&fixture.ws, &["next"]).contains(
+            "backend: monolit.lock and the map describe another branch than monolit.toml names: `monolit sync backend --commit`\n"
+        )
+    );
+
+    monolit(&fixture.ws, &["sync", "backend"]);
+    let status = monolit(&fixture.ws, &["status"]);
+    assert!(
+        row(&status, "backend").ends_with("clean, level with origin/dev"),
+        "{status}"
+    );
+
+    // Once it holds a commit of its own, it is work on a second branch again.
+    git(&backend, &["checkout", "--quiet", "main"]);
+    commit(&backend, "README.md", "# backend\n\nOn main.\n");
+    git(&backend, &["checkout", "--quiet", "dev"]);
+    let status = monolit(&fixture.ws, &["status"]);
+    assert!(
+        row(&status, "backend").ends_with("1 extra local branch"),
+        "{status}"
+    );
+}
+
+/// A workspace whose backend works on `dev`, pushed from `main`, with main merged into it.
+fn working_on_dev() -> (Fixture, PathBuf) {
+    let fixture = Fixture::synced();
+    let backend = fixture.clone_dir("backend");
+    git(&backend, &["push", "--quiet", "origin", "main:dev"]);
+    git(&backend, &["fetch", "--quiet", "origin"]);
+    git(&backend, &["checkout", "--quiet", "--track", "origin/dev"]);
+    let manifest = fixture.read("monolit.toml");
+    let section = format!("[repos.backend]\nurl = \"{}\"\n", fixture.url("backend"));
+    let manifest = manifest.replace(&section, &format!("{section}branch = \"dev\"\n"));
+    fs::write(
+        fixture.ws.join("monolit.toml"),
+        manifest + "\n[sync]\nmerge_default = true\n",
+    )
+    .unwrap();
+    (fixture, backend)
+}
+
+#[test]
+fn sync_merges_the_default_branch_into_the_working_branch_where_that_is_safe() {
+    let (fixture, backend) = working_on_dev();
+    commit(&backend, "WORK.md", "work on dev\n");
+    let upstream_main = fixture.push_upstream("backend", "NEWS.md", "news\n");
+
+    let output = monolit(&fixture.ws, &["sync", "backend"]);
+    assert!(
+        row(&output, "backend").ends_with(
+            "up to date, 1 ahead of origin/dev; merged 1 commit(s) from origin/main, not pushed"
+        ),
+        "{output}"
+    );
+    assert_eq!(git(&backend, &["rev-parse", "main"]), upstream_main);
+    assert_eq!(
+        git(&backend, &["log", "-1", "--format=%s"]),
+        "Merge origin/main into dev"
+    );
+    assert_eq!(
+        git(&backend, &["rev-parse", "origin/dev"]),
+        fixture.upstream_branch("backend", "dev"),
+        "nothing is pushed"
+    );
+
+    // Uncommitted changes keep the merge off.
+    fixture.push_upstream("backend", "NEWS.md", "more news\n");
+    append(&backend.join("README.md"), "local edit\n");
+    let output = monolit(&fixture.ws, &["sync", "backend"]);
+    assert!(
+        row(&output, "backend")
+            .ends_with("1 new on origin/main, not merged because of uncommitted changes"),
+        "{output}"
+    );
+    git(&backend, &["checkout", "--quiet", "--", "README.md"]);
+
+    // A merge that conflicts is rolled back, leaving the branch as it was.
+    commit(&backend, "NEWS.md", "ours\n");
+    let before = git(&backend, &["rev-parse", "HEAD"]);
+    let output = monolit(&fixture.ws, &["sync", "backend"]);
+    assert!(
+        row(&output, "backend")
+            .ends_with("1 new on origin/main; merging conflicted and was rolled back"),
+        "{output}"
+    );
+    assert_eq!(git(&backend, &["rev-parse", "HEAD"]), before);
+    assert_eq!(git(&backend, &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn an_automatic_sync_moves_no_checkout_until_the_agents_are_quiet() {
+    let (fixture, backend) = working_on_dev();
+    let start = 1_800_000_000;
+    monolit(&fixture.ws, &["hook", "install"]);
+    let settings = hook_settings(&fixture);
+    assert!(
+        settings["hooks"]["PreToolUse"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|group| group["matcher"] == "*"
+                && group["hooks"][0]["command"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with("monolit hook activity")),
+        "{settings}"
+    );
+    monolit_at(&fixture.ws, start, &["hook", "activity"]);
+    let before = git(&backend, &["rev-parse", "HEAD"]);
+    fixture.push_upstream("backend", "NEWS.md", "news\n");
+
+    let busy = monolit_at(&fixture.ws, start + 60, &["schedule", "run"]);
+    assert!(
+        busy.contains("checkouts not moved: an agent used a tool 1 minute ago, under the 15 minute(s) `[sync] quiet_minutes` asks for\n"),
+        "{busy}"
+    );
+    assert!(
+        row(&busy, "backend").ends_with("fetched; checkout not moved"),
+        "{busy}"
+    );
+    assert_eq!(git(&backend, &["rev-parse", "HEAD"]), before);
+
+    let quiet = monolit_at(&fixture.ws, start + 16 * 60, &["schedule", "run"]);
+    assert!(!quiet.contains("checkouts not moved"), "{quiet}");
+    assert!(
+        row(&quiet, "backend").ends_with("merged 1 commit(s) from origin/main, not pushed"),
+        "{quiet}"
+    );
+}
+
+#[test]
+fn an_automatic_sync_moves_no_checkout_while_a_named_port_is_listening() {
+    let (fixture, backend) = working_on_dev();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let manifest = fixture.read("monolit.toml");
+    fs::write(
+        fixture.ws.join("monolit.toml"),
+        manifest.replace(
+            "[sync]\n",
+            &format!("[sync]\nhold_while_listening = [{port}]\n"),
+        ),
+    )
+    .unwrap();
+    let before = git(&backend, &["rev-parse", "HEAD"]);
+    fixture.push_upstream("backend", "NEWS.md", "news\n");
+
+    let held = monolit(&fixture.ws, &["schedule", "run"]);
+    assert!(
+        held.contains(&format!(
+            "checkouts not moved: something is listening on port {port}, in `[sync] hold_while_listening`\n"
+        )),
+        "{held}"
+    );
+    assert_eq!(git(&backend, &["rev-parse", "HEAD"]), before);
+
+    drop(listener);
+    let moved = monolit(&fixture.ws, &["schedule", "run"]);
+    assert!(row(&moved, "backend").ends_with("not pushed"), "{moved}");
+}
+
+#[test]
+fn a_merge_of_the_default_branch_that_fails_the_repos_check_is_rolled_back() {
+    let (fixture, backend) = working_on_dev();
+    commit(&backend, "WORK.md", "work on dev\n");
+    let before = git(&backend, &["rev-parse", "HEAD"]);
+    // The check fails on any file that says "broken", and is handed only what the merge changed.
+    let manifest = fixture.read("monolit.toml");
+    let section = format!("[repos.backend]\nurl = \"{}\"\n", fixture.url("backend"));
+    fs::write(
+        fixture.ws.join("monolit.toml"),
+        manifest.replace(
+            &section,
+            &format!("{section}check = \"! grep -l broken {{files}}\"\n"),
+        ),
+    )
+    .unwrap();
+
+    fixture.push_upstream("backend", "NEWS.md", "broken\n");
+    let output = monolit(&fixture.ws, &["sync", "backend"]);
+    assert!(
+        row(&output, "backend").contains(
+            "1 new on origin/main; merged, but the check failed, so the merge was rolled back; "
+        ),
+        "{output}"
+    );
+    assert_eq!(git(&backend, &["rev-parse", "HEAD"]), before);
+    assert_eq!(git(&backend, &["status", "--porcelain"]), "");
+    assert!(
+        fixture
+            .read(".monolit/logs/merge-check/backend.log")
+            .contains("NEWS.md")
+    );
+
+    fixture.push_upstream("backend", "NEWS.md", "fixed\n");
+    let output = monolit(&fixture.ws, &["sync", "backend"]);
+    assert!(
+        row(&output, "backend")
+            .ends_with("merged 2 commit(s) from origin/main, check passed, not pushed"),
+        "{output}"
+    );
+}

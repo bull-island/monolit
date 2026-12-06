@@ -35,8 +35,12 @@ pub struct RepoStatus {
     pub snapshot_age: Option<Option<u64>>,
     /// Paths of worktrees other than the clone itself.
     pub worktrees: Vec<String>,
-    /// Local branches other than the tracked one and the checked-out one.
+    /// Local branches other than the tracked one and the checked-out one. The
+    /// remote's default branch is left out while it holds no commits of its own.
     pub branches: Vec<String>,
+    /// The branch `monolit.lock` records, when it is not the one tracked: the
+    /// lock and the map then describe another branch than the one worked on.
+    pub locked_branch: Option<String>,
     /// Files changed both upstream and locally since the two parted: where a
     /// rebase or merge could conflict. A forecast from file names alone.
     pub both_sides: Vec<String>,
@@ -88,6 +92,9 @@ impl RepoStatus {
                 if self.branches.len() == 1 { "" } else { "es" }
             ));
         }
+        if let Some(locked) = &self.locked_branch {
+            parts.push(format!("monolit.lock records {locked}"));
+        }
         if self.guarded > 0 {
             parts.push(format!("{} in the diff", guard::counted(self.guarded)));
         }
@@ -119,6 +126,11 @@ pub fn inspect(ws: &Workspace) -> Result<Vec<(String, Option<RepoStatus>)>> {
             continue;
         }
         let tracked = ws.tracked_branch(&lock, name)?;
+        let locked_branch = lock
+            .repos
+            .get(name)
+            .map(|entry| entry.branch.clone())
+            .filter(|locked| *locked != tracked);
         let upstream = format!("origin/{tracked}");
         let branch = git::current_branch(&dir);
         let (ahead, behind) = git::ahead_behind(&dir, &upstream)?;
@@ -144,6 +156,7 @@ pub fn inspect(ws: &Workspace) -> Result<Vec<(String, Option<RepoStatus>)>> {
                 snapshot_age,
                 worktrees: extra_worktrees(&dir)?,
                 branches: extra_branches(&dir, &tracked, branch.as_deref())?,
+                locked_branch,
                 both_sides,
                 guarded: guard::count(ws, name, &upstream)?,
                 not_an_ide_root: outside_ide.contains(name),
@@ -170,11 +183,32 @@ fn extra_branches(dir: &Path, tracked: &str, current: Option<&str>) -> Result<Ve
         dir,
         &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
     )?;
+    let idle_default = idle_default_branch(dir);
     Ok(branches
         .lines()
         .filter(|branch| *branch != tracked && Some(*branch) != current)
+        .filter(|branch| Some(*branch) != idle_default.as_deref())
         .map(str::to_string)
         .collect())
+}
+
+/// The remote's default branch, when a local copy of it holds no commit that
+/// the remote's lacks: a clone keeps it from being made, and it holds no work.
+/// Read only, so unlike `git::default_branch` it never records `origin/HEAD`.
+fn idle_default_branch(dir: &Path) -> Option<String> {
+    let head = git(
+        dir,
+        &[
+            "symbolic-ref",
+            "--quiet",
+            "--short",
+            "refs/remotes/origin/HEAD",
+        ],
+    )
+    .ok()?;
+    let default = head.strip_prefix("origin/")?.to_string();
+    let own = git(dir, &["rev-list", "--count", &format!("{head}..{default}")]).ok()?;
+    (own == "0").then_some(default)
 }
 
 /// Files that upstream changed since the checkout parted from it, and that
@@ -272,6 +306,18 @@ pub fn status(ws: &Workspace, verbose: bool) -> Result<()> {
         println!(
             "prototype mode keeps one branch per repo: extra worktrees and branches are where \
              work gets duplicated; remove them once nothing in them is needed"
+        );
+    }
+    let relocked: Vec<&str> = cloned
+        .iter()
+        .filter(|status| status.locked_branch.is_some())
+        .map(|status| status.name.as_str())
+        .collect();
+    if !relocked.is_empty() {
+        println!(
+            "monolit.lock and the map describe another branch than monolit.toml names: \
+             `monolit sync {} --commit` records the right one",
+            relocked.join(" ")
         );
     }
     if cloned.iter().any(|status| !status.both_sides.is_empty()) {

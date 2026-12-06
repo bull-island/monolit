@@ -19,6 +19,7 @@ mod manifest;
 mod map;
 mod mode;
 mod next;
+mod quiet;
 mod refs;
 mod schedule;
 mod snapshot;
@@ -306,6 +307,9 @@ enum HookCommand {
     /// What prototype mode's hook runs: refuse a tool call that creates a branch or worktree
     #[command(hide = true)]
     BranchGuard,
+    /// What runs before each tool call: record that an agent is at work, for automatic syncs
+    #[command(hide = true)]
+    Activity,
     /// What the after-turn hook runs: test quietly, and block the stop on a new failure
     #[command(hide = true)]
     Check,
@@ -399,7 +403,11 @@ fn run(command: Command) -> Result<ExitCode> {
             if commit {
                 sync::require_repo(&ws)?;
             }
-            let code = run_sync(&ws, rebase, no_map, &repos)?;
+            let moves = sync::Moves {
+                rebase,
+                still: false,
+            };
+            let code = run_sync(&ws, moves, no_map, &repos)?;
             if commit {
                 sync::commit_generated(&ws)?;
             }
@@ -413,6 +421,12 @@ fn run(command: Command) -> Result<ExitCode> {
                 }
                 HookCommand::Verify => return check::hook(&ws),
                 HookCommand::BranchGuard => return mode::branch_guard(&ws),
+                HookCommand::Activity => {
+                    // Never in the way of the tool call: a failure only goes to stderr.
+                    if let Err(error) = quiet::mark(&ws) {
+                        eprintln!("monolit: {error:#}");
+                    }
+                }
                 HookCommand::Session => {
                     // Saved first, so `next` does not ask for the snapshot this hook takes.
                     if let Err(error) = snapshot::take(&ws, &kept_snapshots(&ws)) {
@@ -440,7 +454,16 @@ fn run(command: Command) -> Result<ExitCode> {
                             println!("snapshot: FAILED: {error:#}");
                             false
                         });
-                    let code = run_sync(&ws, false, false, &[])?;
+                    // An automatic sync moves checkouts only when nothing is at work on them.
+                    let wait = quiet::reason_to_wait(&ws);
+                    if let Some(reason) = &wait {
+                        println!("checkouts not moved: {reason}");
+                    }
+                    let moves = sync::Moves {
+                        rebase: false,
+                        still: wait.is_some(),
+                    };
+                    let code = run_sync(&ws, moves, false, &[])?;
                     return Ok(if saved { code } else { ExitCode::FAILURE });
                 }
             }
@@ -591,8 +614,8 @@ fn kept_snapshots(ws: &Workspace) -> BTreeSet<(String, String)> {
     unit::kept_snapshots(ws)
 }
 
-fn run_sync(ws: &Workspace, rebase: bool, no_map: bool, only: &[String]) -> Result<ExitCode> {
-    let all_synced = sync::sync(ws, rebase, only)?;
+fn run_sync(ws: &Workspace, moves: sync::Moves, no_map: bool, only: &[String]) -> Result<ExitCode> {
+    let all_synced = sync::sync(ws, moves, only)?;
     if !no_map {
         map::map(ws)?;
     }

@@ -90,6 +90,32 @@ existing top-level git repo is kept; otherwise one is created. Inside a clone,
 - `--commit` commits the generated top-level files and nothing else. Note that
   the map lives inside `CLAUDE.md`, so that whole file is committed.
 
+**Merging the default branch in.** With `merge_default = true` under `[sync]`
+in `monolit.toml`, a repo that works on another branch (its `branch` key) also
+gets its default branch from origin: the local copy is fast-forwarded, then
+merged into the working branch. A merge, not a rebase, because the working
+branch may be pushed. It is skipped while that branch is not checked out or has
+uncommitted changes; a merge that conflicts is rolled back; nothing is pushed.
+When the repo has a `check`, the merge must pass it, run on the files the merge
+changed, or it is rolled back too; the check's output is in
+`.monolit/logs/merge-check/<repo>.log`.
+
+**Waiting for quiet.** A sync started by the timer or the session hook (below)
+always fetches and writes the lock and the map, but moves checkouts only when
+nothing is at work on them:
+
+```toml
+[sync]
+merge_default = true
+quiet_minutes = 15                  # default: no agent tool use for this long
+hold_while_listening = [8080, 4200] # an app running from the clones
+```
+
+When either `merge_default` or `hold_while_listening` is set, `monolit hook
+install` adds a `PreToolUse` hook that marks the workspace busy on each tool
+call. A held repo (`monolit hold`) is never moved. A sync you run yourself does
+not wait.
+
 **On a timer.** `monolit schedule install [--every 15]` installs a launchd
 agent (default: every 60 minutes) that snapshots uncommitted work (below), then
 runs the plain safe sync, and logs to `.monolit/sync.log`. It fails rather than wait on a credential prompt, so a
@@ -127,8 +153,8 @@ guarded words in a diff; a background check that is running or has failed;
 uncommitted work with no snapshot from the last hour; in prototype mode, work
 outside any unit; a copy that differs from the file it is copied from
 (artifacts with a `command` are not run to find out); a checkout that is behind
-with files changed on both sides; in prototype mode, extra worktrees and
-branches; a check confirmed against an older CI setup; repos not yet cloned.
+with files changed on both sides; a lock that records another branch than
+`monolit.toml` names; in prototype mode, extra worktrees and branches; a check confirmed against an older CI setup; repos not yet cloned.
 
 `monolit hook install` makes every new or resumed Claude Code session open on
 this output, after taking a snapshot: at most eight lines, once per session,
@@ -173,7 +199,8 @@ branch and the distance from upstream, a repo's line says, only when true:
 | `N files changed on both sides` | The checkout is behind, and these files changed both upstream and locally (committed or not) since the two parted. |
 | `never snapshotted`, `last snapshot 3 hours ago` | There is uncommitted work, and no snapshot from the last hour holds it. |
 | `N extra worktrees` | Worktrees besides the clone itself. |
-| `N extra local branches` | Local branches other than the tracked one and the one checked out. |
+| `N extra local branches` | Local branches other than the tracked one and the one checked out. The remote's default branch is left out while it holds no commit the remote's lacks. |
+| `monolit.lock records main` | `monolit.toml` names another branch than the lock, so the lock and the map describe the wrong one until `monolit sync <repo> --commit`. |
 | `N guarded words in the diff` | See the leak guard below. |
 
 `monolit status --verbose` names the files, worktrees and branches.

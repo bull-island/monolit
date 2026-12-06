@@ -29,7 +29,7 @@ use crate::testing::{self, Kind, Outcome, Step};
 use crate::timings;
 
 /// What stands for the changed files in a check command.
-const FILES: &str = "{files}";
+pub const FILES: &str = "{files}";
 /// Where each check came from and when it was confirmed, relative to the workspace root.
 const KNOWN: &str = ".monolit/checks.json";
 /// Where background checks keep their locks and results.
