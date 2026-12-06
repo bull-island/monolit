@@ -281,9 +281,6 @@ fn find(ws: &Workspace) -> Result<(Vec<Seam>, Offered)> {
             index.insert(repo, map::current(ws, &lock, repo)?);
         }
     }
-    if !links.is_empty() && index.values().all(BTreeMap::is_empty) {
-        bail!("no symbol index yet; run `monolit sync` (or `monolit map`) first");
-    }
 
     let mut seams: BTreeMap<Key, Seam> = BTreeMap::new();
     let mut sizes = BTreeMap::new();

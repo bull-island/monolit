@@ -66,3 +66,6 @@ If `cargo` is not found, run `source "$HOME/.cargo/env"` first.
 - Snapshots, units and checks must not write into a clone, its `.git` included:
   no stash, ref or object. Read with git, store under `.monolit/`.
 - Tests that depend on the time set `MONOLIT_NOW` (seconds since 1970).
+- Changing what a parsed file holds (`symbols::Parsed`) needs a new
+  `CACHE_VERSION` in `src/map.rs`. Readers refuse an index of another version,
+  so `find` and `deps --seams` fail until the next `map` or `sync`.

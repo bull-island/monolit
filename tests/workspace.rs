@@ -1226,6 +1226,51 @@ fn find_searches_every_repo_and_puts_exact_matches_first() {
 }
 
 #[test]
+fn an_index_from_another_version_is_refused_and_not_answered_from() {
+    let fixture = Fixture::synced();
+    // An older monolit wrote this repo's index, and one of its files has been edited since.
+    let cache = fixture.ws.join(".monolit/cache/backend.json");
+    let mut index: Value = serde_json::from_str(&fs::read_to_string(&cache).unwrap()).unwrap();
+    index["version"] = json!(1);
+    fs::write(&cache, index.to_string()).unwrap();
+    append(
+        &fixture.clone_dir("backend").join("src/routes.rs"),
+        "\npub fn draft_route() {}\n",
+    );
+
+    // The edited file alone could be parsed, and would pass for the whole repo.
+    let remedy = "the symbol index of backend is missing or from another version of monolit; run `monolit map` (or `monolit sync`) first";
+    for lookup in [&["find", "item"][..], &["deps", "--seams"]] {
+        let output = monolit_output(&fixture.ws, lookup);
+        assert!(!output.status.success(), "{lookup:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "", "{lookup:?}");
+        assert!(stderr_of(&output).contains(remedy), "{lookup:?}");
+    }
+
+    monolit(&fixture.ws, &["map"]);
+    assert!(monolit(&fixture.ws, &["find", "item"]).contains("backend/src/routes.rs:33:"));
+    assert!(monolit(&fixture.ws, &["deps", "--seams"]).starts_with("backend uses 2 of the 5"));
+}
+
+#[test]
+fn a_sync_that_skips_the_map_does_not_leave_lookups_on_the_old_commit() {
+    let fixture = Fixture::synced();
+    fixture.push_upstream("shared-lib", "src/extra.rs", "pub fn brand_new() {}\n");
+    // The lock and the checkout move on; the index is still of the commit before.
+    assert!(
+        row(&monolit(&fixture.ws, &["sync", "--no-map"]), "shared-lib").contains("fast-forwarded")
+    );
+    assert_eq!(
+        monolit(&fixture.ws, &["find", "brand_new"]),
+        "shared-lib/src/extra.rs:1: pub fn brand_new()\n"
+    );
+    assert!(
+        monolit(&fixture.ws, &["deps", "--seams"])
+            .starts_with("backend uses 2 of the 6 public definitions of `shared-lib`\n")
+    );
+}
+
+#[test]
 fn find_sees_local_branches_edits_and_new_files() {
     let fixture = Fixture::synced();
     fixture.start_feature(

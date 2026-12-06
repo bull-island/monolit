@@ -643,7 +643,11 @@ It is built by parsing (tree-sitter: Rust, Python, TypeScript, JavaScript, C,
 C++) from the locked commits, so it costs no model tokens and is the same for
 everyone on the same lock. `find` also parses, at query time, every file that
 differs from the locked commit in a working tree: commits on a local branch,
-uncommitted edits and new files. Deleted files drop out.
+uncommitted edits and new files. Deleted files drop out. After a
+`sync --no-map` the index is of an older commit, and the files changed since
+are parsed the same way. An index written by another version of monolit is not
+answered from: `find` and `deps --seams` say to run `monolit map`, which a sync
+does anyway.
 
 The repo maps can also list each repo's source files and public definitions.
 That is off by default: in the benchmark the listings cost more context than

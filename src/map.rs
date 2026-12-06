@@ -39,6 +39,8 @@ const RULE_PREFIX: &str = "monolit-";
 #[derive(Default, Serialize, Deserialize)]
 struct Cache {
     version: u32,
+    /// The commit the files were read from.
+    commit: String,
     /// Source files by path, each with the blob it was parsed from.
     files: BTreeMap<String, CachedFile>,
 }
@@ -136,6 +138,7 @@ fn map_repo<'a>(
     let previous = load_cache(ws, name);
     let mut cache = Cache {
         version: CACHE_VERSION,
+        commit: entry.commit.clone(),
         files: BTreeMap::new(),
     };
     let (mut parsed, mut reused) = (0, 0);
@@ -182,15 +185,29 @@ fn parse(path: &str, source: &[u8]) -> Parsed {
     symbols::extract(path, source)
 }
 
-/// A repo's source files as they are now: the index of its locked commit, with
-/// every file that differs in the working tree parsed afresh. Empty when the
-/// repo has not been mapped by this version.
+/// A repo's source files as they are now: the index of the commit it was
+/// mapped at, with every file that differs in the working tree parsed afresh.
+/// That commit is the locked one unless a sync skipped the map. Empty for a
+/// repo that is not locked or not cloned here. A repo that is, and has no
+/// index from this version of monolit, is an error: answering from the few
+/// files that differ would look like an answer about the whole repo.
 pub fn current(ws: &Workspace, lock: &Lock, name: &str) -> Result<BTreeMap<String, Parsed>> {
-    let mut cache = load_cache(ws, name);
     let dir = ws.root.join(name);
-    if let Some(entry) = lock.repos.get(name).filter(|_| git::is_repo(&dir)) {
-        overlay_working_tree(&dir, &entry.commit, &mut cache)?;
+    if !lock.repos.contains_key(name) || !git::is_repo(&dir) {
+        return Ok(BTreeMap::new());
     }
+    let mut cache = load_cache(ws, name);
+    if cache.version != CACHE_VERSION {
+        bail!(
+            "the symbol index of {name} is missing or from another version of monolit; run `monolit map` (or `monolit sync`) first"
+        );
+    }
+    let mapped_at = std::mem::take(&mut cache.commit);
+    overlay_working_tree(&dir, &mapped_at, &mut cache).with_context(|| {
+        format!(
+            "cannot compare {name} with the commit its symbol index was made at; `monolit map` makes a new one"
+        )
+    })?;
     Ok(cache
         .files
         .into_iter()
