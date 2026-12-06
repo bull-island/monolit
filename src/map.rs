@@ -19,11 +19,11 @@ use serde::{Deserialize, Serialize};
 use crate::detect::{self, RepoInfo};
 use crate::git::{self, Tree};
 use crate::links::{self, Packages};
-use crate::manifest::{LockEntry, Mode, RepoSpec, Workspace};
-use crate::symbols::{self, Symbol};
+use crate::manifest::{Lock, LockEntry, Mode, RepoSpec, Workspace};
+use crate::symbols::{self, Parsed, Symbol};
 
-/// Bump when symbol extraction changes, so caches written by older versions are discarded.
-const CACHE_VERSION: u32 = 2;
+/// Bump when what is extracted from a file changes, so caches written by older versions are discarded.
+const CACHE_VERSION: u32 = 3;
 /// Larger files are almost always generated or vendored; they are listed but not parsed.
 const MAX_SOURCE_BYTES: usize = 512 * 1024;
 /// Roughly 2,000 tokens of layout per repo.
@@ -46,7 +46,8 @@ struct Cache {
 #[derive(Clone, Serialize, Deserialize)]
 struct CachedFile {
     blob: String,
-    symbols: Vec<Symbol>,
+    #[serde(flatten)]
+    parsed: Parsed,
 }
 
 /// What was read from one repo at its locked commit.
@@ -153,8 +154,8 @@ fn map_repo<'a>(
             }
             _ => {
                 parsed += 1;
-                let symbols = parse(&path, &tree.read_blob(&blob)?);
-                CachedFile { blob, symbols }
+                let parsed = parse(&path, &tree.read_blob(&blob)?);
+                CachedFile { blob, parsed }
             }
         };
         cache.files.insert(path, file);
@@ -174,11 +175,27 @@ fn map_repo<'a>(
     })
 }
 
-fn parse(path: &str, source: &[u8]) -> Vec<Symbol> {
+fn parse(path: &str, source: &[u8]) -> Parsed {
     if source.len() > MAX_SOURCE_BYTES {
-        return Vec::new();
+        return Parsed::default();
     }
     symbols::extract(path, source)
+}
+
+/// A repo's source files as they are now: the index of its locked commit, with
+/// every file that differs in the working tree parsed afresh. Empty when the
+/// repo has not been mapped by this version.
+pub fn current(ws: &Workspace, lock: &Lock, name: &str) -> Result<BTreeMap<String, Parsed>> {
+    let mut cache = load_cache(ws, name);
+    let dir = ws.root.join(name);
+    if let Some(entry) = lock.repos.get(name).filter(|_| git::is_repo(&dir)) {
+        overlay_working_tree(&dir, &entry.commit, &mut cache)?;
+    }
+    Ok(cache
+        .files
+        .into_iter()
+        .map(|(path, file)| (path, file.parsed))
+        .collect())
 }
 
 /// Replace the locked commit's entries with the working tree's for every file that differs.
@@ -189,12 +206,12 @@ fn overlay_working_tree(dir: &Path, commit: &str, cache: &mut Cache) -> Result<(
         }
         match fs::read(dir.join(&path)) {
             Ok(source) => {
-                let symbols = parse(&path, &source);
+                let parsed = parse(&path, &source);
                 cache.files.insert(
                     path,
                     CachedFile {
                         blob: String::new(),
-                        symbols,
+                        parsed,
                     },
                 );
             }
@@ -350,7 +367,9 @@ fn layout_by_file(files: &BTreeMap<String, String>, cache: &Cache) -> Vec<String
         let detail = dirs.entry(dir).or_default();
         match cache.files.get(path) {
             _ if is_supporting(path) => detail.tests += 1,
-            Some(cached) => detail.sources.push((file, headline_names(&cached.symbols))),
+            Some(cached) => detail
+                .sources
+                .push((file, headline_names(&cached.parsed.symbols))),
             None => detail.others += 1,
         }
     }
@@ -418,7 +437,7 @@ fn layout_by_dir(files: &BTreeMap<String, String>, cache: &Cache, depth: usize) 
         let symbols = cache
             .files
             .get(path)
-            .map_or(&[][..], |cached| &cached.symbols);
+            .map_or(&[][..], |cached| &cached.parsed.symbols);
         for symbol in symbols
             .iter()
             .filter(|symbol| symbol.public && symbol.kind != "method")
@@ -616,13 +635,9 @@ pub fn find(ws: &Workspace, query: &str) -> Result<()> {
     let mut indexed_files = 0;
     let mut hits = Vec::new();
     for name in ws.manifest.repos.keys() {
-        let mut cache = load_cache(ws, name);
-        let dir = ws.root.join(name);
-        if let Some(entry) = lock.repos.get(name).filter(|_| git::is_repo(&dir)) {
-            overlay_working_tree(&dir, &entry.commit, &mut cache)?;
-        }
-        indexed_files += cache.files.len();
-        for (path, file) in &cache.files {
+        let files = current(ws, &lock, name)?;
+        indexed_files += files.len();
+        for (path, file) in &files {
             for symbol in &file.symbols {
                 let lower = symbol.name.to_lowercase();
                 if !lower.contains(&needle) {
@@ -694,7 +709,10 @@ mod tests {
                     path,
                     CachedFile {
                         blob: "blob".to_string(),
-                        symbols,
+                        parsed: Parsed {
+                            symbols,
+                            ..Parsed::default()
+                        },
                     },
                 );
             }

@@ -1,8 +1,11 @@
 //! Extracts the definitions of a source file with tree-sitter: what is defined,
 //! where, with what signature, and whether it is part of the file's public surface.
+//! The same parse yields what the file takes from other modules (`uses.rs`).
 
 use serde::{Deserialize, Serialize};
 use tree_sitter::{Language, Node, Parser};
+
+use crate::uses::{self, Extends, Use};
 
 const MAX_SIGNATURE_CHARS: usize = 160;
 
@@ -18,8 +21,21 @@ pub struct Symbol {
     pub public: bool,
 }
 
-#[derive(Clone, Copy)]
-enum Lang {
+/// What one parse of a source file yields.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Parsed {
+    /// What the file defines.
+    pub symbols: Vec<Symbol>,
+    /// What it takes from other modules.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uses: Vec<Use>,
+    /// Which of its types implement or extend one from another module.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extends: Vec<Extends>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Lang {
     Rust,
     Python,
     TypeScript,
@@ -29,7 +45,7 @@ enum Lang {
 }
 
 impl Lang {
-    fn of(path: &str) -> Option<Self> {
+    pub fn of(path: &str) -> Option<Self> {
         if path.ends_with(".min.js") {
             return None;
         }
@@ -73,17 +89,18 @@ pub fn language(path: &str) -> Option<&'static str> {
     })
 }
 
-/// The definitions in `source`. Unparseable input yields whatever could be recovered.
-pub fn extract(path: &str, source: &[u8]) -> Vec<Symbol> {
+/// What `source` defines and takes from elsewhere. Unparseable input yields
+/// whatever could be recovered.
+pub fn extract(path: &str, source: &[u8]) -> Parsed {
     let Some(lang) = Lang::of(path) else {
-        return Vec::new();
+        return Parsed::default();
     };
     let mut parser = Parser::new();
     if parser.set_language(&lang.grammar()).is_err() {
-        return Vec::new();
+        return Parsed::default();
     }
     let Some(tree) = parser.parse(source, None) else {
-        return Vec::new();
+        return Parsed::default();
     };
     let mut collector = Collector {
         source,
@@ -96,7 +113,12 @@ pub fn extract(path: &str, source: &[u8]) -> Vec<Symbol> {
         Lang::TypeScript | Lang::Tsx | Lang::JavaScript => collector.script(root),
         Lang::Cpp => collector.cpp(root, ""),
     }
-    collector.symbols
+    let (uses, extends) = uses::collect(lang, root, source);
+    Parsed {
+        symbols: collector.symbols,
+        uses,
+        extends,
+    }
 }
 
 struct Collector<'a> {
@@ -602,6 +624,7 @@ mod tests {
     /// (kind, name, public) for every symbol, which is what the map is built from.
     fn outline(path: &str, source: &str) -> Vec<(String, String, bool)> {
         extract(path, source.as_bytes())
+            .symbols
             .into_iter()
             .map(|s| (s.kind, s.name, s.public))
             .collect()
@@ -612,7 +635,7 @@ mod tests {
     }
 
     fn signature_of(path: &str, source: &str, name: &str) -> String {
-        let symbols = extract(path, source.as_bytes());
+        let symbols = extract(path, source.as_bytes()).symbols;
         symbols
             .into_iter()
             .find(|s| s.name == name)
@@ -929,7 +952,7 @@ int global_counter = 0;
         assert!(!supported("README.md"));
         assert!(!supported("bundle.min.js"));
         assert!(!supported("Makefile"));
-        assert_eq!(extract("notes.txt", b"hello"), vec![]);
+        assert_eq!(extract("notes.txt", b"hello"), Parsed::default());
         // Garbage still parses to an error tree; whatever is recoverable is returned.
         let _ = extract("broken.rs", b"pub fn (((( \xff\xfe struct");
     }

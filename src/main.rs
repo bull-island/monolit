@@ -22,6 +22,7 @@ mod next;
 mod quiet;
 mod refs;
 mod schedule;
+mod seams;
 mod snapshot;
 mod status;
 mod suggest;
@@ -31,6 +32,7 @@ mod testing;
 mod timings;
 mod unit;
 mod usage;
+mod uses;
 
 use std::collections::BTreeSet;
 use std::process::ExitCode;
@@ -55,6 +57,8 @@ When to reach for what:
   monolit refs <name>       before changing or removing a definition: every use of the name
   monolit deps              which repo takes which package from which other repo
   monolit deps --suggest    dependency clean-ups; present them as suggestions, do not act unasked
+  monolit deps --seams      before changing what one repo offers another: the definitions the
+                            others import, implement or extend, and where; name a repo for its own
   monolit feature status    before continuing a feature; read its brief, features/<branch>.md, first
 
 Each repo's stack, commands and connections are in .claude/rules/monolit-<repo>.md, which
@@ -158,8 +162,18 @@ enum Command {
     /// Show which repos depend on which, and how far each git pin has fallen behind
     Deps {
         /// List ways the dependencies could be tidied instead: stale pins, mixed versions, cycles
-        #[arg(long)]
+        #[arg(long, conflicts_with = "seams")]
         suggest: bool,
+        /// List what crosses each boundary instead: the definitions of one repo that
+        /// another imports, implements or extends
+        #[arg(long)]
+        seams: bool,
+        /// With --seams: print every seam in full, as JSON
+        #[arg(long, requires = "seams")]
+        json: bool,
+        /// With --seams: only the boundaries these repos are on
+        #[arg(requires = "seams")]
+        repos: Vec<String>,
     },
     /// Make Rust consumers build against the sibling clones of what they depend on
     Link,
@@ -540,8 +554,14 @@ fn run(command: Command) -> Result<ExitCode> {
         Command::Find { query } => map::find(&Workspace::discover()?, &query)?,
         Command::Refs { name } => refs::refs(&Workspace::discover()?, &name)?,
         Command::Feature { command } => run_feature(&Workspace::discover()?, command)?,
-        Command::Deps { suggest: true } => suggest::suggest(&Workspace::discover()?)?,
-        Command::Deps { suggest: false } => links::deps(&Workspace::discover()?)?,
+        Command::Deps { suggest: true, .. } => suggest::suggest(&Workspace::discover()?)?,
+        Command::Deps {
+            seams: true,
+            json,
+            repos,
+            ..
+        } => seams::seams(&Workspace::discover()?, &repos, json)?,
+        Command::Deps { .. } => links::deps(&Workspace::discover()?)?,
         Command::Link => links::link(&Workspace::discover()?)?,
         Command::Unlink => links::unlink(&Workspace::discover()?)?,
         Command::Test {

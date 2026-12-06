@@ -266,6 +266,7 @@ mod tests {
                     registry: None,
                 },
                 dev: false,
+                alias: None,
                 declared_in: "Cargo.toml".to_string(),
             },
         }

@@ -80,6 +80,8 @@ pub struct Dependency {
     pub requirement: Requirement,
     /// Needed only to develop or test the consumer, not to build or run it.
     pub dev: bool,
+    /// What the consumer's code calls the package, where it renames it.
+    pub alias: Option<String>,
     /// The build file that declares it, relative to the repo root.
     pub declared_in: String,
 }
@@ -112,7 +114,7 @@ impl Link {
 // ---- reading build files ----
 
 /// Directories whose build files describe fixtures, examples or third-party code, not the repo itself.
-const NOT_THE_REPO: [&str; 9] = [
+pub const NOT_THE_REPO: [&str; 9] = [
     "node_modules",
     "vendor",
     "third_party",
@@ -185,6 +187,7 @@ fn read_build_files(files: &[(String, String)]) -> Packages {
                 name: required.name,
                 requirement: required.requirement,
                 dev: required.dev,
+                alias: required.alias,
                 declared_in: required.declared_in.unwrap_or(path).to_string(),
             });
         }
@@ -219,6 +222,7 @@ struct Required<'a> {
     name: String,
     requirement: Requirement,
     dev: bool,
+    alias: Option<String>,
     /// The file that states the requirement, where that is not the one requiring it.
     declared_in: Option<&'a str>,
 }
@@ -259,6 +263,8 @@ fn cargo<'a>(text: &str, shared: Option<&Shared<'a>>) -> BuildFile<'a> {
             };
             if let Some((name, requirement)) = cargo_requirement(key, value) {
                 required.push(Required {
+                    // `key = { package = "name" }`: the code says `key`.
+                    alias: (name != *key).then(|| key.clone()),
                     name,
                     requirement,
                     dev,
@@ -321,6 +327,7 @@ fn npm(text: &str) -> BuildFile<'static> {
                     name: name.clone(),
                     requirement,
                     dev,
+                    alias: None,
                     declared_in: None,
                 });
             }
@@ -398,6 +405,7 @@ fn python(text: &str) -> BuildFile<'static> {
             requirement: uv_git(&name).unwrap_or(requirement),
             name,
             dev,
+            alias: None,
             declared_in: None,
         });
     }
@@ -419,6 +427,7 @@ fn python(text: &str) -> BuildFile<'static> {
                 name: python_name(key),
                 requirement,
                 dev: false,
+                alias: None,
                 declared_in: None,
             });
         }
@@ -552,6 +561,15 @@ impl Packages {
 
     pub fn provides(&self, ecosystem: Ecosystem, name: &str) -> bool {
         self.provides.contains_key(&(ecosystem, name.to_string()))
+    }
+
+    /// The directories, relative to the repo root, of the packages it publishes
+    /// in one ecosystem.
+    pub fn directories(&self, ecosystem: Ecosystem) -> impl Iterator<Item = &str> {
+        self.provides
+            .iter()
+            .filter(move |((of, _), _)| *of == ecosystem)
+            .map(|(_, dir)| dir.as_str())
     }
 }
 
@@ -1117,6 +1135,16 @@ tokio = "1"
             None,
             "a renamed dependency is known by its real name"
         );
+        let alias = |name: &str| {
+            let required = required.iter().find(|required| required.name == name);
+            required.and_then(|required| required.alias.clone())
+        };
+        assert_eq!(
+            alias("real-name").as_deref(),
+            Some("renamed"),
+            "and by what the code calls it"
+        );
+        assert_eq!(alias("serde"), None);
     }
 
     #[test]
@@ -1376,6 +1404,7 @@ sourced_pkg = { git = "https://example.com/acme/sourced.git", rev = "abc" }
                 name: producer.to_string(),
                 requirement: version("1"),
                 dev: false,
+                alias: None,
                 declared_in: "Cargo.toml".to_string(),
             },
         }

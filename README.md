@@ -63,6 +63,7 @@ existing top-level git repo is kept; otherwise one is created. Inside a clone,
 | `find <name>` | File, line and signature of matching definitions, across all repos, including local branches and uncommitted work. |
 | `refs <name>` | Every use of a name across all repos, counted per repo. Whole-word text search of the working trees. |
 | `deps [--suggest]` | Which repos depend on which, and how far each git pin is behind. `--suggest` lists what could be tidied. |
+| `deps --seams [--json] [repo...]` | What crosses each boundary: the definitions of one repo that another imports, implements or extends, and where. |
 | `test [--dry-run] [--force] [--quiet] [repo...]` | Test the repos a local change can reach, skipping what already passed. |
 | `check [--dry-run] [--force] [--quiet] [repo...]` | Run each changed repo's own format, lint and type-check command, skipping what already passed. |
 | `hold <repo>...` / `release <repo>...` | Keep the checks off a repo while its files are being changed, and let them run again. |
@@ -404,6 +405,36 @@ repos, repos that depend on each other in a circle, and outside packages
 required a breaking version apart. The generated instructions tell Claude to
 present these as suggestions and not to act on them unasked.
 
+`monolit deps --seams` lists what crosses each of those boundaries: the public
+definitions of the producer's package that the consumer's code imports or
+names, where each is defined, where it is used, and which of the consumer's
+types implement or extend it. That is the part of a package a change can break
+another repo with.
+
+```
+$ monolit deps --seams backend
+backend uses 2 of the 5 public definitions of `shared-lib`
+name           kind    defined in                     used in
+Item           struct  shared-lib/src/model.rs:7      backend/src/routes.rs:1
+validate_name  fn      shared-lib/src/validate.rs:20  backend/src/routes.rs:1
+```
+
+- Name repos to see only the boundaries they are on. `--json` prints every
+  seam in full.
+- An `implemented by` column appears where a consumer has an `impl Trait for`,
+  a Python subclass, or a class that `extends` or `implements`.
+- It reads the symbol index, for Rust, Python, TypeScript and JavaScript, and
+  like `find` it counts work that is not committed yet.
+- Names are matched as names; nothing is type-checked. What is reached only
+  through a glob import, under another name after a re-export, or as a method
+  on a value is not seen. A name the package defines in several places is
+  listed at each, unless the import's path says which is meant.
+
+Whether this is the right thing to show an agent is not established.
+`bench/score_seams.py` checks it against a workspace's own history: when past
+work changed both sides of a dependency, were the consumer files that changed
+the ones the seams name? It reads `git log` only and spends no tokens.
+
 Files copied between repos, such as a generated API spec, are declared:
 
 ```toml
@@ -604,7 +635,9 @@ Every sync writes three layers, so an agent pays only for what it needs:
    Text outside the generated block is left alone.
 2. **Repo maps** in `.claude/rules/monolit-<repo>.md`, loaded only when the
    agent works in that repo: its stack, commands and connections.
-3. **Symbol index** in `.monolit/cache/`, queried with `monolit find`.
+3. **Symbol index** in `.monolit/cache/`, queried with `monolit find` and
+   `monolit deps --seams`: each file's definitions, what it imports and what
+   its types are built on.
 
 It is built by parsing (tree-sitter: Rust, Python, TypeScript, JavaScript, C,
 C++) from the locked commits, so it costs no model tokens and is the same for
@@ -702,6 +735,10 @@ Tests run the real binary against four small fixture repos, and against
 `bench/run.py` measures what the map saves by putting the same questions to
 headless Claude Code in a plain and a mapped copy of a workspace. Every run
 spends tokens on your account; see the script's header for usage.
+
+`bench/score_seams.py <workspace>` scores `deps --seams` against the git
+history of the workspace's repos. It spends nothing; its `--show` prints commit
+subjects and file names, so mind where the output of a private workspace goes.
 
 ## Roadmap
 

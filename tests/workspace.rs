@@ -1952,6 +1952,7 @@ fn the_generated_block_is_the_table_the_connections_and_four_lines() {
         "monolit find <name>",
         "monolit refs <name>",
         "monolit deps --suggest",
+        "monolit deps --seams",
     ] {
         assert!(!block.contains(moved), "{block}");
         assert!(help.contains(moved), "{help}");
@@ -2750,6 +2751,113 @@ fn a_dependency_only_development_needs_is_marked_wherever_it_is_named() {
     // Its tests are what the dependency is for, so a change in the frontend still reaches them.
     let plan = monolit(&fixture.ws, &["test", "--dry-run", "frontend"]);
     assert!(row(&plan, "e2e").contains("depends on frontend"), "{plan}");
+}
+
+#[test]
+fn deps_seams_lists_the_definitions_that_cross_each_boundary() {
+    let fixture = Fixture::synced();
+    assert_eq!(
+        monolit(&fixture.ws, &["deps", "--seams"]),
+        "\
+backend uses 2 of the 5 public definitions of `shared-lib`
+name           kind    defined in                     used in
+Item           struct  shared-lib/src/model.rs:7      backend/src/routes.rs:1
+validate_name  fn      shared-lib/src/validate.rs:20  backend/src/routes.rs:1
+"
+    );
+    assert_eq!(
+        monolit(&fixture.ws, &["deps", "--seams", "frontend"]),
+        "no dependency between repos has frontend on either side\n"
+    );
+    let output = monolit_output(&fixture.ws, &["deps", "--seams", "nowhere"]);
+    assert!(stderr_of(&output).contains("nowhere is not a repo in this workspace"));
+
+    // A Python consumer and a TypeScript one, each with a class built on the producer's.
+    fixture.add_repo(
+        "reports",
+        &[
+            (
+                "pyproject.toml",
+                "[project]\nname = \"reports\"\ndependencies = [\"py-client>=0.1\"]\n",
+            ),
+            (
+                "reports/run.py",
+                "from py_client.client import Client, parse_items\nimport py_client\n\n\nclass Cached(Client):\n    pass\n\n\ndef run():\n    return py_client.models.Item\n",
+            ),
+        ],
+    );
+    fixture.add_repo(
+        "admin",
+        &[
+            (
+                "package.json",
+                r#"{"name": "admin", "dependencies": {"frontend": "^0.1.0"}}"#,
+            ),
+            (
+                "src/main.ts",
+                "import { ApiClient, formatItem } from \"frontend\";\n\nexport class AdminClient extends ApiClient {}\n",
+            ),
+        ],
+    );
+    monolit(&fixture.ws, &["sync"]);
+    assert_eq!(
+        monolit(&fixture.ws, &["deps", "--seams", "reports", "admin"]),
+        "\
+admin uses 2 of the 6 public definitions of `frontend`
+name        kind   defined in                    used in              implemented by
+ApiClient   class  frontend/src/api/client.ts:5  admin/src/main.ts:1  AdminClient (admin/src/main.ts:3)
+formatItem  fn     frontend/src/index.ts:4       admin/src/main.ts:1
+
+reports uses 3 of the 4 public definitions of `py-client`
+name         kind   defined in                            used in                    implemented by
+Client       class  py-client/src/py_client/client.py:10  reports/reports/run.py:1   Cached (reports/reports/run.py:5)
+Item         class  py-client/src/py_client/models.py:5   reports/reports/run.py:10
+parse_items  fn     py-client/src/py_client/client.py:27  reports/reports/run.py:1
+"
+    );
+
+    // Work that is not committed yet counts, as it does for `find`.
+    append(
+        &fixture.clone_dir("backend").join("src/routes.rs"),
+        "\nfn limit() -> usize {\n    shared_lib::validate::MAX_NAME_LEN\n}\n",
+    );
+    let output = monolit(&fixture.ws, &["deps", "--seams", "backend"]);
+    assert!(
+        output.starts_with("backend uses 3 of the 5 public definitions of `shared-lib`\n"),
+        "{output}"
+    );
+    let limit = row(&output, "MAX_NAME_LEN");
+    assert!(
+        limit.contains("const   shared-lib/src/validate.rs:3")
+            && limit.contains("backend/src/routes.rs:"),
+        "{output}"
+    );
+
+    // `--json` gives every seam in full, for whatever wants to read them.
+    let seams: Value = serde_json::from_str(&monolit(
+        &fixture.ws,
+        &["deps", "--seams", "--json", "reports"],
+    ))
+    .unwrap();
+    let client = seams
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|seam| seam["name"] == "Client")
+        .unwrap();
+    assert_eq!(
+        *client,
+        json!({
+            "consumer": "reports",
+            "producer": "py-client",
+            "package": "py-client",
+            "name": "Client",
+            "kind": "class",
+            "defined": {"file": "py-client/src/py_client/client.py", "line": 10},
+            "used": [{"file": "reports/reports/run.py", "line": 1}],
+            "implemented": [{"by": "Cached", "file": "reports/reports/run.py", "line": 5}],
+        })
+    );
 }
 
 #[test]

@@ -27,6 +27,7 @@ If `cargo` is not found, run `source "$HOME/.cargo/env"` first.
 - `src/hook.rs` `hook ...`: the Claude Code hooks: snapshot and sync at session start, checks after a turn
 - `src/symbols.rs`, `src/detect.rs`, `src/map.rs` the code map and `find`
 - `src/suggest.rs` `deps --suggest`: dependency clean-ups worth proposing
+- `src/uses.rs`, `src/seams.rs` `deps --seams`: what each file imports and builds on, and the definitions that cross each boundary between repos
 - `src/refs.rs` `refs`: uses of a name across repos, by `git grep`
 - `src/forge.rs`, `src/feature.rs` pull requests through `gh`, and `feature ...`
 - `src/testing.rs` `test`: which repos a local change reaches, and running their tests; the runner `check` shares
@@ -39,7 +40,7 @@ If `cargo` is not found, run `source "$HOME/.cargo/env"` first.
 - `src/ide.rs` IntelliJ's git roots
 - `src/links.rs`, `src/artifact.rs` `deps`, `link`, `unlink`, `artifact ...`
 - `fixtures/` four small repos the tests clone; `tests/fake_gh.py` stands in for `gh`
-- `bench/` measures the map with headless Claude Code runs
+- `bench/` measures the map with headless Claude Code runs; `bench/score_seams.py` scores the seams against git history, and spends no tokens
 
 ## Rules of the design
 
