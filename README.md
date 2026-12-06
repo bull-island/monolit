@@ -21,6 +21,10 @@ around without reading everything.
 cargo install --git https://github.com/bull-island/monolit   # needs Rust: https://rustup.rs
 ```
 
+To update a machine, pull a clone of this repo and follow `CHANGELOG.md`. It
+says what each update changed and what to do after it, in steps a Claude Code
+session can be told to follow.
+
 ## Start
 
 In a folder that already holds your clones:

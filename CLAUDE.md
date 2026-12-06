@@ -7,6 +7,13 @@ Roadmap section before starting new work.
 `OPINIONS.md` is a frank assessment of whether the project is worth building,
 and what in it is unproven. Read it before proposing or adding features.
 
+`CHANGELOG.md` is how an update reaches the owner's other machines: a session
+there is told to pull and follow it. A push that changes what a machine must do
+after updating, or what its user would notice, gets an entry at the top: what
+changed, what to do after updating, and anything wanted back. The repo is
+public, so an entry says exactly what a report from a private workspace may
+hold.
+
 ## Commands
 
 - Test: `cargo test` (unit tests, plus end-to-end tests that run the real binary against fixture repos)
