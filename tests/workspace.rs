@@ -4356,3 +4356,232 @@ fn an_automatic_sync_asks_again_after_the_fetch_whether_the_agents_are_quiet() {
         "{output}"
     );
 }
+
+// ---- usage ----
+
+/// Run monolit as one caller or another. Claude Code's marks are taken out of
+/// the environment these tests run in, which may be an agent's shell, and
+/// `marks` are put in their place.
+fn monolit_as(dir: &Path, now: u64, marks: &[&str], args: &[&str]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_monolit"));
+    command
+        .current_dir(dir)
+        .args(args)
+        .env("MONOLIT_NOW", now.to_string())
+        .env_remove("CLAUDECODE")
+        .env_remove("CLAUDE_PROJECT_DIR");
+    for mark in marks {
+        command.env(mark, "1");
+    }
+    run(&mut command)
+}
+
+const USAGE: &str = ".monolit/usage.jsonl";
+
+/// The runs recorded so far, one JSON object each.
+fn usage_lines(fixture: &Fixture) -> Vec<Value> {
+    fs::read_to_string(fixture.ws.join(USAGE))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[test]
+fn every_run_in_a_workspace_is_recorded_by_command_and_caller_and_never_by_value() {
+    let fixture = Fixture::synced();
+    assert_eq!(
+        usage_lines(&fixture).len(),
+        6,
+        "init, four times add, and sync"
+    );
+    fs::remove_file(fixture.ws.join(USAGE)).unwrap();
+    let now = 1_800_000_000;
+    let agent = ["CLAUDECODE"];
+    let hook = ["CLAUDE_PROJECT_DIR"];
+    let inside = fixture.clone_dir("backend").join("src");
+
+    assert!(
+        monolit_as(&fixture.ws, now, &agent, &["sync", "backend", "--no-map"])
+            .status
+            .success()
+    );
+    // From anywhere inside the workspace, and with nothing to say who it is.
+    assert!(
+        monolit_as(&inside, now + 1, &[], &["find", "serve"])
+            .status
+            .success()
+    );
+    // A command that fails is recorded as failing.
+    assert!(
+        !monolit_as(&fixture.ws, now + 2, &agent, &["mode", "sideways"])
+            .status
+            .success()
+    );
+    // What the hooks and the timer run is theirs, whoever's shell it is.
+    monolit_as(&fixture.ws, now + 3, &hook, &["hook", "session"]);
+    monolit_as(&fixture.ws, now + 4, &hook, &["schedule", "run"]);
+    monolit_as(&fixture.ws, now + 5, &[], &["schedule", "run"]);
+    // Asking for help is a use of the command asked about.
+    assert!(
+        monolit_as(&fixture.ws, now + 6, &agent, &["--help"])
+            .status
+            .success()
+    );
+    monolit_as(&fixture.ws, now + 7, &agent, &["help", "feature", "pr"]);
+    assert_eq!(
+        monolit_as(&fixture.ws, now + 8, &agent, &["unit"])
+            .status
+            .code(),
+        Some(2),
+        "a group of commands run bare prints its help and fails"
+    );
+    // Not recorded: what runs before every tool call, and what is no command.
+    monolit_as(&fixture.ws, now + 9, &hook, &["hook", "activity"]);
+    monolit_as(&fixture.ws, now + 9, &hook, &["hook", "branch-guard"]);
+    monolit_as(&fixture.ws, now + 9, &agent, &["serach", "serve"]);
+    monolit_as(&fixture.ws, now + 9, &agent, &["--version"]);
+
+    let run = |at: u64, command: &str, with: &[&str], caller: &str, ok: bool| json!({"at": now + at, "command": command, "with": with, "caller": caller, "ok": ok});
+    assert_eq!(
+        usage_lines(&fixture),
+        [
+            run(0, "sync", &["<repos>", "--no-map"], "agent", true),
+            run(1, "find", &[], "other", true),
+            run(2, "mode", &["<mode>"], "agent", false),
+            run(3, "hook session", &[], "hook", true),
+            run(4, "schedule run", &[], "hook", true),
+            run(5, "schedule run", &[], "timer", true),
+            run(6, "help", &[], "agent", true),
+            run(7, "feature pr", &["--help"], "agent", true),
+            run(8, "unit", &["--help"], "agent", false),
+        ]
+    );
+    let record = fixture.read(USAGE);
+    for value in ["backend", "serve", "sideways"] {
+        assert!(!record.contains(value), "{value} was kept: {record}");
+    }
+
+    // Outside a workspace there is nowhere to record, and nothing is made.
+    let outside = fixture.ws.parent().unwrap();
+    assert!(
+        monolit_as(outside, now, &agent, &["--help"])
+            .status
+            .success()
+    );
+    assert!(!outside.join(".monolit").exists());
+    assert_eq!(
+        git(&fixture.clone_dir("backend"), &["status", "--porcelain"]),
+        "",
+        "nothing is written into a clone"
+    );
+}
+
+#[test]
+fn usage_counts_the_runs_by_caller_and_names_the_commands_never_run() {
+    let fixture = Fixture::synced();
+    let now = 1_800_000_000;
+    let day = 86_400;
+    let usage = |arguments: &[&str]| {
+        stdout_of(
+            monolit_as(&fixture.ws, now, &[], arguments),
+            &format!("monolit {arguments:?}"),
+        )
+    };
+    fs::remove_file(fixture.ws.join(USAGE)).unwrap();
+    assert_eq!(
+        usage(&["usage"]),
+        "nothing recorded yet; every run of monolit in this workspace is added to .monolit/usage.jsonl\n"
+    );
+
+    let run = |ago: u64, command: &str, with: &[&str], caller: &str, ok: bool| {
+        json!({"at": now - ago, "command": command, "with": with, "caller": caller, "ok": ok})
+            .to_string()
+            + "\n"
+    };
+    let record: String = [
+        run(9 * day, "refs", &[], "terminal", true),
+        run(3 * day, "sync", &["<repos>"], "agent", true),
+        run(2 * day, "sync", &["--rebase", "<repos>"], "terminal", true),
+        run(7_200, "sync", &[], "terminal", false),
+        run(3_600, "schedule run", &[], "timer", true),
+        run(600, "hook verify", &[], "hook", false),
+        run(300, "hook verify", &[], "hook", true),
+        run(120, "status", &[], "agent", true),
+        run(60, "feature pr", &["--help"], "other", true),
+        // A line that is not a run, as a half-written one would be, is passed over.
+        "{\"at\": 17".to_string() + "\n",
+    ]
+    .concat();
+    fs::write(fixture.ws.join(USAGE), &record).unwrap();
+
+    let output = usage(&["usage"]);
+    let (table, never) = output.split_once("\n\n").unwrap();
+    assert_eq!(
+        table,
+        "\
+9 runs, the first 9 days ago
+command       agent  terminal  hook  timer  other  failed  last           with
+sync          1      2         -     -      -      1       2 hours ago    --rebase 1, <repos> 2
+hook verify   -      -         2     -      -      1       5 minutes ago
+feature pr    -      -         -     -      1      -       1 minute ago   --help 1
+refs          -      1         -     -      -      -       9 days ago
+schedule run  -      -         -     1      -      -       1 hour ago
+status        1      -         -     -      -      -       2 minutes ago"
+    );
+    let never: Vec<&str> = never
+        .trim_end()
+        .strip_prefix("never run in that time: ")
+        .unwrap_or_else(|| panic!("{output}"))
+        .split(", ")
+        .collect();
+    // Listed: the top-level help, and every command a person or an agent could have run.
+    for command in ["help", "find", "snapshot", "snapshot list", "feature start"] {
+        assert!(never.contains(&command), "{command} is missing: {never:?}");
+    }
+    // Left out: what was run, what does nothing by itself, and what only a hook runs.
+    for command in [
+        "sync",
+        "refs",
+        "feature pr",
+        "feature",
+        "hook session",
+        "schedule run",
+    ] {
+        assert!(!never.contains(&command), "{command} is listed: {never:?}");
+    }
+
+    // Looking at the record is a run like any other.
+    let record_now = fixture.read(USAGE);
+    assert!(
+        record_now
+            .ends_with("\"command\":\"usage\",\"with\":[],\"caller\":\"other\",\"ok\":true}\n"),
+        "{record_now}"
+    );
+
+    // `--days` counts only the latest runs, and a command not run in them was never run.
+    fs::write(fixture.ws.join(USAGE), &record).unwrap();
+    let output = usage(&["usage", "--days", "1"]);
+    assert!(
+        output.starts_with("6 runs, the first 2 hours ago\n"),
+        "{output}"
+    );
+    assert!(
+        row(&output, "sync").ends_with("1       2 hours ago"),
+        "{output}"
+    );
+    assert!(
+        output.contains(", refs, "),
+        "refs was last run nine days ago: {output}"
+    );
+
+    fs::write(
+        fixture.ws.join(USAGE),
+        run(3 * day, "sync", &[], "agent", true),
+    )
+    .unwrap();
+    assert_eq!(
+        usage(&["usage", "--days", "2"]),
+        "nothing recorded in the last 2 days\n"
+    );
+}

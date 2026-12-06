@@ -30,12 +30,14 @@ mod sync;
 mod testing;
 mod timings;
 mod unit;
+mod usage;
 
 use std::collections::BTreeSet;
 use std::process::ExitCode;
 
 use anyhow::Result;
-use clap::{Parser, Subcommand};
+use clap::error::ErrorKind;
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 
 use crate::manifest::Workspace;
 
@@ -221,6 +223,12 @@ enum Command {
         #[command(subcommand)]
         command: ArtifactCommand,
     },
+    /// Show which commands have been run in this workspace, by whom, and which never were
+    Usage {
+        /// Count only the runs of the last N days
+        #[arg(long, value_name = "N")]
+        days: Option<u64>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -359,13 +367,29 @@ enum FeatureCommand {
 }
 
 fn main() -> ExitCode {
-    match run(Cli::parse().command) {
-        Ok(code) => code,
-        Err(error) => {
-            eprintln!("error: {error:#}");
-            ExitCode::FAILURE
-        }
-    }
+    let definition = Cli::command();
+    let matches = definition
+        .clone()
+        .try_get_matches()
+        .unwrap_or_else(|error| {
+            // Help is printed by way of an error. Asking for it is a use too.
+            if matches!(
+                error.kind(),
+                ErrorKind::DisplayHelp | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+            ) {
+                let asked = usage::asked_for_help(&definition, std::env::args().skip(1));
+                usage::record(&asked, !error.use_stderr());
+            }
+            error.exit()
+        });
+    let typed = usage::typed(&definition, &matches);
+    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
+    let code = run(cli.command).unwrap_or_else(|error| {
+        eprintln!("error: {error:#}");
+        ExitCode::FAILURE
+    });
+    usage::record(&typed, code == ExitCode::SUCCESS);
+    code
 }
 
 fn run(command: Command) -> Result<ExitCode> {
@@ -568,6 +592,7 @@ fn run(command: Command) -> Result<ExitCode> {
         Command::Hold { repos } => hold::hold(&Workspace::discover()?, &repos)?,
         Command::Release { repos } => hold::release(&Workspace::discover()?, &repos)?,
         Command::Timings { json } => timings::timings(&Workspace::discover()?, json)?,
+        Command::Usage { days } => usage::usage(&Workspace::discover()?, &Cli::command(), days)?,
         Command::Artifact { command } => {
             let ws = Workspace::discover()?;
             // Failing lets scripts and agents treat a stale copy, or an artifact

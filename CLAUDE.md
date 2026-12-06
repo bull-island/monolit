@@ -31,6 +31,7 @@ If `cargo` is not found, run `source "$HOME/.cargo/env"` first.
 - `src/forge.rs`, `src/feature.rs` pull requests through `gh`, and `feature ...`
 - `src/testing.rs` `test`: which repos a local change reaches, and running their tests; the runner `check` shares
 - `src/check.rs`, `src/timings.rs` `check` (also in the background) and `timings`
+- `src/usage.rs` `usage`: the record of which commands are run, and by whom; `main` writes a line per run
 - `src/snapshot.rs`, `src/unit.rs` `snapshot ...` and `unit ...`: copies of uncommitted work, and the log built on them
 - `src/status.rs`, `src/next.rs` `status` and `next`: what each clone needs attention for, and what to do about it
 - `src/mode.rs` `mode`: prototype and production, and the hook that refuses new branches in prototype

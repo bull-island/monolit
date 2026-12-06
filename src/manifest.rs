@@ -323,16 +323,18 @@ pub struct Workspace {
     pub manifest: Manifest,
 }
 
+/// The top of the workspace that `dir` is in, if it is in one.
+pub fn root_above(dir: &Path) -> Option<&Path> {
+    dir.ancestors().find(|dir| dir.join(MANIFEST).is_file())
+}
+
 impl Workspace {
     /// Find the workspace that contains the current directory.
     pub fn discover() -> Result<Self> {
         let cwd = std::env::current_dir()?;
-        let root = cwd
-            .ancestors()
-            .find(|dir| dir.join(MANIFEST).is_file())
-            .with_context(|| {
-                format!("no {MANIFEST} here or in any parent directory; run `monolit init`")
-            })?;
+        let root = root_above(&cwd).with_context(|| {
+            format!("no {MANIFEST} here or in any parent directory; run `monolit init`")
+        })?;
         Self::load(root)
     }
 

@@ -68,6 +68,7 @@ existing top-level git repo is kept; otherwise one is created. Inside a clone,
 | `hold <repo>...` / `release <repo>...` | Keep the checks off a repo while its files are being changed, and let them run again. |
 | `check --explain [repo...]` / `--accept <repo>` / `--confirm <repo>` | Set a check beside what the repo's CI declares; take up a suggested check; record that a check has been compared. |
 | `timings [--json]` | How long each repo's checks and tests take, from the runs monolit made. |
+| `usage [--days N]` | Which commands have been run in this workspace, by whom, and which never were. |
 | `link` / `unlink` | Make Rust consumers build against the sibling clones, and undo it. |
 | `artifact check` / `update [--force]` | Compare, or regenerate, copies of files one repo generates for others. |
 | `feature start <name> <repo>...` | Branch those repos and write a brief at `features/<name>.md`. |
@@ -634,6 +635,41 @@ build = "make build"
 test = "make test"
 check = "make lint"
 ```
+
+## Which commands get used
+
+Every run of monolit inside a workspace adds a line to `.monolit/usage.jsonl`:
+the command, the names of the options it was given, who ran it and whether it
+succeeded. No value is kept: not a repo's name, a search term or a path. The
+file stays on this machine. `monolit usage` reads it back, most used first:
+
+```
+9 runs, the first 9 days ago
+command       agent  terminal  hook  timer  other  failed  last           with
+sync          1      2         -     -      -      1       2 hours ago    --rebase 1, <repos> 2
+hook verify   -      -         2     -      -      1       5 minutes ago
+feature pr    -      -         -     -      1      -       1 minute ago   --help 1
+refs          -      1         -     -      -      -       9 days ago
+
+never run in that time: help, init, add, next, guard, snapshot, ...
+```
+
+- **Who ran it.** `agent`: a shell Claude Code runs commands in (it sets
+  `CLAUDECODE`), which includes a command typed after `!` in its prompt.
+  `hook`: what monolit's own hooks run. `timer`: the scheduled sync.
+  `terminal`: a person at a terminal. `other`: anything else, such as a script
+  or another tool's agent.
+- **`failed`** counts runs that exited non-zero. For `artifact check`, `guard`
+  or an after-turn hook that means it had something to report.
+- **`with`** counts what was given that could have been left out: a flag, or
+  `<repos>` where a `sync` named its repos. `--help` is counted under the
+  command it asked about, and `help` is `monolit --help` itself.
+- **Not recorded:** the two things a hook runs before every tool call, a
+  command line that did not parse, and anything run outside a workspace.
+- The record is cut to its newer half when it passes 4 MB.
+
+The last line is the one to act on: a command no agent and no person has run
+in weeks is a candidate for removal. `--days N` counts only the last N days.
 
 ## Developing
 
