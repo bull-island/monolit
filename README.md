@@ -100,9 +100,16 @@ When the repo has a `check`, the merge must pass it, run on the files the merge
 changed, or it is rolled back too; the check's output is in
 `.monolit/logs/merge-check/<repo>.log`.
 
+Rolling a merge back never costs work done while its check ran. Edits to files
+the merge did not touch stay where they are. If a file the merge changed has
+been edited since, or the branch has gained a commit or been left, the merge is
+kept instead, and the repo's row names what was in the way and the
+`git reset --keep <commit>` that undoes it.
+
 **Waiting for quiet.** A sync started by the timer or the session hook (below)
 always fetches and writes the lock and the map, but moves checkouts only when
-nothing is at work on them:
+nothing is at work on them. It asks twice: as it starts, and again for each
+repo once its fetch is done, just before that checkout would move:
 
 ```toml
 [sync]

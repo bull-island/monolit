@@ -4242,3 +4242,117 @@ fn a_merge_of_the_default_branch_that_fails_the_repos_check_is_rolled_back() {
         "{output}"
     );
 }
+
+#[test]
+fn taking_back_a_merge_never_costs_work_done_while_its_check_ran() {
+    let (fixture, backend) = working_on_dev();
+    // The check stands in for whoever is at work in the repo while a real one
+    // runs: it does what `during.sh` says, then fails.
+    set_repo_line(&fixture, "backend", "check = \"sh ../during.sh; false\"");
+    let during = |script: &str| fs::write(fixture.ws.join("during.sh"), script).unwrap();
+    commit(&backend, "WORK.md", "work on dev\n");
+    let before = git(&backend, &["rev-parse", "HEAD"]);
+    fixture.push_upstream("backend", "NEWS.md", "news\n");
+
+    // An edit to a file the merge did not bring: the merge goes, the edit stays.
+    during("echo edited >> README.md\n");
+    let output = monolit(&fixture.ws, &["sync", "backend"]);
+    assert!(
+        row(&output, "backend").contains(
+            "1 new on origin/main; merged, but the check failed, so the merge was rolled back; "
+        ),
+        "{output}"
+    );
+    assert_eq!(git(&backend, &["rev-parse", "HEAD"]), before);
+    assert_eq!(git(&backend, &["status", "--porcelain"]), "M README.md");
+    assert!(
+        fs::read_to_string(backend.join("README.md"))
+            .unwrap()
+            .ends_with("edited\n")
+    );
+    git(&backend, &["checkout", "--quiet", "--", "README.md"]);
+
+    // An edit to a file the merge changed: it cannot be put back without
+    // losing the edit, so the merge stays and the row says how to undo it.
+    during("echo edited >> NEWS.md\n");
+    let output = monolit(&fixture.ws, &["sync", "backend"]);
+    assert!(
+        row(&output, "backend").contains(&format!(
+            "1 new on origin/main; merged, but the check failed, and the merge was kept: \
+             a file it changed has been edited since (NEWS.md); \
+             `git reset --keep {}` in the repo undoes it; ",
+            &before[..7]
+        )),
+        "{output}"
+    );
+    assert_eq!(
+        git(&backend, &["log", "-1", "--format=%s"]),
+        "Merge origin/main into dev"
+    );
+    assert_eq!(
+        fs::read_to_string(backend.join("NEWS.md")).unwrap(),
+        "news\nedited\n"
+    );
+    git(&backend, &["checkout", "--quiet", "--", "NEWS.md"]);
+    git(&backend, &["reset", "--quiet", "--keep", &before]);
+
+    // A commit made meanwhile: the branch is no longer where the merge left it.
+    during("git commit --quiet --allow-empty --message 'Work during the check'\n");
+    let output = monolit(&fixture.ws, &["sync", "backend"]);
+    assert!(
+        row(&output, "backend").contains(
+            "merged, but the check failed, and the merge was kept: dev has moved on since; "
+        ),
+        "{output}"
+    );
+    assert_eq!(
+        git(&backend, &["log", "-1", "--format=%s"]),
+        "Work during the check"
+    );
+}
+
+#[test]
+fn an_automatic_sync_asks_again_after_the_fetch_whether_the_agents_are_quiet() {
+    let (fixture, backend) = working_on_dev();
+    let start = 1_800_000_000;
+    // An agent starts work while the fetch is under way: here the fetch itself
+    // leaves the mark that a tool call would.
+    let serve = fixture.bin.join("upload-pack");
+    fs::write(
+        &serve,
+        format!(
+            "#!/bin/sh\nmkdir -p '{ws}/.monolit'\nprintf %s {start} > '{ws}/.monolit/activity'\nexec git upload-pack \"$@\"\n",
+            ws = fixture.ws.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&serve, fs::Permissions::from_mode(0o755)).unwrap();
+    git(
+        &backend,
+        &[
+            "config",
+            "remote.origin.uploadpack",
+            serve.to_str().unwrap(),
+        ],
+    );
+    let before = git(&backend, &["rev-parse", "HEAD"]);
+    fixture.push_upstream("backend", "NEWS.md", "news\n");
+
+    let output = monolit_at(&fixture.ws, start + 5, &["schedule", "run"]);
+    assert!(
+        !output.contains("checkouts not moved:"),
+        "it was quiet when the run began: {output}"
+    );
+    assert!(
+        row(&output, "backend").ends_with("fetched; checkout not moved"),
+        "{output}"
+    );
+    assert_eq!(git(&backend, &["rev-parse", "HEAD"]), before);
+
+    // A sync a person runs does not wait.
+    let output = monolit_at(&fixture.ws, start + 5, &["sync", "backend"]);
+    assert!(
+        row(&output, "backend").ends_with("merged 1 commit(s) from origin/main, not pushed"),
+        "{output}"
+    );
+}

@@ -12,6 +12,7 @@ use crate::hold;
 use crate::hook::quote;
 use crate::ide;
 use crate::manifest::{self, LockEntry, RepoSpec, Workspace};
+use crate::quiet;
 
 /// How many repos are cloned or fetched at the same time.
 const MAX_PARALLEL_REPOS: usize = 8;
@@ -23,16 +24,9 @@ pub struct Moves {
     pub rebase: bool,
     /// Leave every checkout where it is: fetch and record only.
     pub still: bool,
-}
-
-/// What one repo's sync may do, decided before the threads start.
-#[derive(Clone)]
-struct RepoMoves {
-    rebase: bool,
-    still: bool,
-    merge_default: bool,
-    /// The repo's check, which a merge of the default branch must pass to stay.
-    check: Option<String>,
+    /// Started by the timer or a hook, not by a person: before each checkout
+    /// moves, ask again whether the workspace is still quiet.
+    pub automatic: bool,
 }
 
 /// Clone or fetch every repo, or only those named in `only`, and record the
@@ -70,16 +64,7 @@ pub fn sync(ws: &Workspace, moves: Moves, only: &[String]) -> Result<bool> {
         outcomes.extend(std::thread::scope(|scope| {
             let running: Vec<_> = batch
                 .iter()
-                .map(|(name, spec)| {
-                    let repo = RepoMoves {
-                        rebase: moves.rebase,
-                        // A held repo is being changed; nothing moves under it.
-                        still: moves.still || hold::is_held(ws, name),
-                        merge_default: ws.manifest.sync.merge_default,
-                        check: spec.check.clone(),
-                    };
-                    scope.spawn(move || sync_repo(&ws.root, name, spec, repo))
-                })
+                .map(|(name, spec)| scope.spawn(move || sync_repo(ws, name, spec, moves)))
                 .collect();
             running
                 .into_iter()
@@ -236,11 +221,12 @@ fn lock_workspace(root: &Path) -> Result<File> {
 }
 
 fn sync_repo(
-    root: &Path,
+    ws: &Workspace,
     name: &str,
     spec: &RepoSpec,
-    moves: RepoMoves,
+    moves: Moves,
 ) -> Result<(LockEntry, String)> {
+    let root = &ws.root;
     let dir = root.join(name);
     let cloned = !dir.exists();
     if cloned {
@@ -263,15 +249,15 @@ fn sync_repo(
     .with_context(|| format!("origin has no branch {branch}"))?;
     let summary = if cloned {
         "cloned".to_string()
-    } else if moves.still {
+    } else if moves.still || must_stay(ws, name, moves.automatic) {
         "fetched; checkout not moved".to_string()
     } else {
         let mut summary = update_checkout(&dir, &branch, &upstream, moves.rebase)?;
-        let check = moves.check.as_deref().map(|command| MergeCheck {
+        let check = spec.check.as_deref().map(|command| MergeCheck {
             command,
             log: root.join(MERGE_LOGS).join(format!("{name}.log")),
         });
-        if moves.merge_default
+        if ws.manifest.sync.merge_default
             && let Some(merged) = merge_default_branch(&dir, &branch, check.as_ref())?
         {
             summary = format!("{summary}; {merged}");
@@ -279,6 +265,14 @@ fn sync_repo(
         summary
     };
     Ok((LockEntry { branch, commit }, summary))
+}
+
+/// Whether a checkout has to stay where it is. Asked after the fetch, which can
+/// take a while, and just before anything moves: a repo held, or an agent that
+/// began work, in the meantime counts. A held repo is being changed, so nothing
+/// moves under it whoever asked; only an automatic sync waits for quiet.
+fn must_stay(ws: &Workspace, name: &str, automatic: bool) -> bool {
+    hold::is_held(ws, name) || (automatic && quiet::reason_to_wait(ws).is_some())
 }
 
 fn clone(root: &Path, name: &str, spec: &RepoSpec) -> Result<()> {
@@ -351,7 +345,8 @@ fn rebase_onto(dir: &Path, upstream: &str, behind: u32) -> Result<String> {
 /// tracked branch where that is safe, and say what happened; `None` when the
 /// tracked branch is the default or already holds all of it. A merge, not a
 /// rebase, as the tracked branch may be pushed. One that conflicts is rolled
-/// back, and nothing is pushed.
+/// back, one that fails the check is taken back where that costs no work done
+/// since, and nothing is pushed.
 fn merge_default_branch(
     dir: &Path,
     branch: &str,
@@ -388,17 +383,23 @@ fn merge_default_branch(
                 "merged {new} commit(s) from {upstream}, not pushed"
             )));
         };
+        let merged = git(dir, &["rev-parse", "HEAD"])?;
         if check.passes(dir, &before)? {
             return Ok(Some(format!(
                 "merged {new} commit(s) from {upstream}, check passed, not pushed"
             )));
         }
-        // The tree was clean before the merge, so this loses nothing but the merge.
-        git(dir, &["reset", "--quiet", "--hard", &before])?;
-        return Ok(Some(format!(
-            "{new} new on {upstream}; merged, but the check failed, so the merge was rolled back; {}",
-            check.log.display()
-        )));
+        let log = check.log.display();
+        return Ok(Some(match undo_merge(dir, branch, &before, &merged) {
+            None => format!(
+                "{new} new on {upstream}; merged, but the check failed, so the merge was rolled back; {log}"
+            ),
+            Some(in_the_way) => format!(
+                "{new} new on {upstream}; merged, but the check failed, and the merge was kept: \
+                 {in_the_way}; `git reset --keep {}` in the repo undoes it; {log}",
+                git::short(&before)
+            ),
+        }));
     }
     // A merge refused before it began (untracked files in the way) leaves no MERGE_HEAD.
     if git_ok(dir, &["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]) {
@@ -407,6 +408,68 @@ fn merge_default_branch(
     Ok(Some(format!(
         "{new} new on {upstream}; merging conflicted and was rolled back"
     )))
+}
+
+/// Take back the merge monolit has just made, unless that would cost work done
+/// since: a check can run for minutes, with an agent or a person at work in the
+/// repo meanwhile. Returns what was in the way, if the merge had to stay.
+fn undo_merge(dir: &Path, branch: &str, before: &str, merged: &str) -> Option<String> {
+    // Only the merge itself is taken back. A branch that has gained a commit,
+    // or been left for another, is no longer where the merge left it.
+    let untouched = git::current_branch(dir).as_deref() == Some(branch)
+        && git(dir, &["rev-parse", "HEAD"]).is_ok_and(|head| head == merged);
+    if !untouched {
+        return Some(format!("{branch} has moved on since"));
+    }
+    // `--keep` puts back the files the merge changed and leaves every other
+    // edit as it is. Where one of the merge's own files has been edited since,
+    // it refuses and changes nothing.
+    if git_ok(dir, &["reset", "--quiet", "--keep", before]) {
+        return None;
+    }
+    let edited = edited_since_merge(dir, before, merged);
+    Some(match edited.as_slice() {
+        [] => "git could not undo it without touching other work".to_string(),
+        [file] => format!("a file it changed has been edited since ({file})"),
+        files => format!(
+            "{} files it changed have been edited since ({})",
+            files.len(),
+            listed(files)
+        ),
+    })
+}
+
+/// The files a merge changed whose working copy no longer matches it.
+fn edited_since_merge(dir: &Path, before: &str, merged: &str) -> Vec<String> {
+    let brought_in = git(
+        dir,
+        &[
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "-z",
+            before,
+            merged,
+            "--",
+        ],
+    )
+    .unwrap_or_default();
+    let brought_in: Vec<&str> = brought_in.split('\0').collect();
+    git::changed_since(dir, merged)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|path| brought_in.contains(&path.as_str()))
+        .collect()
+}
+
+/// The first few of `files`, and how many more there are.
+fn listed(files: &[String]) -> String {
+    const SHOWN: usize = 3;
+    let shown = files[..files.len().min(SHOWN)].join(", ");
+    match files.len().saturating_sub(SHOWN) {
+        0 => shown,
+        more => format!("{shown} and {more} more"),
+    }
 }
 
 /// Where the check of each merge of the default branch writes its output.

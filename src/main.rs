@@ -406,6 +406,7 @@ fn run(command: Command) -> Result<ExitCode> {
             let moves = sync::Moves {
                 rebase,
                 still: false,
+                automatic: false,
             };
             let code = run_sync(&ws, moves, no_map, &repos)?;
             if commit {
@@ -462,6 +463,7 @@ fn run(command: Command) -> Result<ExitCode> {
                     let moves = sync::Moves {
                         rebase: false,
                         still: wait.is_some(),
+                        automatic: true,
                     };
                     let code = run_sync(&ws, moves, false, &[])?;
                     return Ok(if saved { code } else { ExitCode::FAILURE });
