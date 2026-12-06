@@ -947,12 +947,25 @@ fn map_writes_the_index_and_a_path_scoped_rule_per_repo() {
 
     let index = fixture.read("CLAUDE.md");
     for row in [
-        "| `backend/` | Rust | HTTP API for stock items; source of the OpenAPI spec that frontend and py-client consume. | `cargo build` | `cargo test` |",
-        "| `frontend/` | TypeScript | Web UI for stock items; talks to backend through a client written against the committed OpenAPI spec. | `bun run build` | `bun run test` |",
-        "| `py-client/` | Python | Python client for the backend API, written against the committed OpenAPI spec. | `uv sync` | `uv run pytest` |",
-        "| `shared-lib/` | Rust | Shared domain types and validation used by the backend. | `cargo build` | `cargo test` |",
+        "| `backend/` | Rust | HTTP API for stock items; source of the OpenAPI spec that frontend and py-client consume. |\n",
+        "| `frontend/` | TypeScript | Web UI for stock items; talks to backend through a client written against the committed OpenAPI spec. |\n",
+        "| `py-client/` | Python | Python client for the backend API, written against the committed OpenAPI spec. |\n",
+        "| `shared-lib/` | Rust | Shared domain types and validation used by the backend. |\n",
     ] {
         assert!(index.contains(row), "missing index row {row}\nin:\n{index}");
+    }
+    // How to build and test a repo is said where work on it starts, not on every turn.
+    for (repo, build, test) in [
+        ("backend", "cargo build", "cargo test"),
+        ("frontend", "bun run build", "bun run test"),
+        ("py-client", "uv sync", "uv run pytest"),
+        ("shared-lib", "cargo build", "cargo test"),
+    ] {
+        assert!(!index.contains(test), "{index}");
+        let rule = fixture.read(&format!(".claude/rules/monolit-{repo}.md"));
+        let commands =
+            format!("- Build, from `{repo}/`: `{build}`\n- Test, from `{repo}/`: `{test}`\n");
+        assert!(rule.contains(&commands), "{rule}");
     }
 
     let backend = fixture.read(".claude/rules/monolit-backend.md");
@@ -1059,13 +1072,34 @@ fn the_map_recognises_jvm_builds_task_runners_and_infrastructure() {
 
     let index = fixture.read("CLAUDE.md");
     for row in [
-        "| `billing/` | Java | Invoices. | `./gradlew build` | `./gradlew test` |",
-        "| `ledger/` | Kotlin | Double entry. | `mvn package` | `mvn test` |",
-        "| `reports/` | Python | Monthly reports. | `uv sync` | `task test` |",
-        "| `platform/` | Terraform | Cloud resources. | - | - |",
-        "| `deployments/` | Helm + Kubernetes | What runs where. | - | - |",
+        "| `billing/` | Java | Invoices. |\n",
+        "| `ledger/` | Kotlin | Double entry. |\n",
+        "| `reports/` | Python | Monthly reports. |\n",
+        "| `platform/` | Terraform | Cloud resources. |\n",
+        "| `deployments/` | Helm + Kubernetes | What runs where. |\n",
     ] {
         assert!(index.contains(row), "missing index row {row}\nin:\n{index}");
+    }
+    for (repo, commands) in [
+        ("billing", Some(("./gradlew build", "./gradlew test"))),
+        ("ledger", Some(("mvn package", "mvn test"))),
+        ("reports", Some(("uv sync", "task test"))),
+        ("platform", None),
+        ("deployments", None),
+    ] {
+        let rule = fixture.read(&format!(".claude/rules/monolit-{repo}.md"));
+        match commands {
+            Some((build, test)) => assert!(
+                rule.contains(&format!(
+                    "- Build, from `{repo}/`: `{build}`\n- Test, from `{repo}/`: `{test}`\n"
+                )),
+                "{rule}"
+            ),
+            None => assert!(
+                !rule.contains("- Build, from") && !rule.contains("- Test, from"),
+                "{rule}"
+            ),
+        }
     }
 }
 
@@ -1908,7 +1942,7 @@ fn the_generated_block_is_the_table_the_connections_and_four_lines() {
         "{block}"
     );
     assert!(
-        block.len() < 1_900,
+        block.len() < 1_700,
         "the block is {} bytes:\n{block}",
         block.len()
     );

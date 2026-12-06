@@ -596,12 +596,12 @@ monolit feature finish orders-v2     # after merging
 
 Every sync writes three layers, so an agent pays only for what it needs:
 
-1. **Index** in the top-level `CLAUDE.md`: one row per repo, how the repos
-   connect, and four lines, each tied to the moment it applies (before
-   creating a branch, before ending a turn, before starting an agent, after
-   adding a repo). Always in
-   context, so it is kept small; the rest is in `monolit --help`. Text outside
-   the generated block is left alone.
+1. **Index** in the top-level `CLAUDE.md`: one row per repo saying what it is,
+   how the repos connect, and four lines, each tied to the moment it applies
+   (before creating a branch, before ending a turn, before starting an agent,
+   after adding a repo). Always in context, so it is kept small: how to build
+   and test a repo is in its repo map, and the rest is in `monolit --help`.
+   Text outside the generated block is left alone.
 2. **Repo maps** in `.claude/rules/monolit-<repo>.md`, loaded only when the
    agent works in that repo: its stack, commands and connections.
 3. **Symbol index** in `.monolit/cache/`, queried with `monolit find`.

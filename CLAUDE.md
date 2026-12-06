@@ -57,9 +57,11 @@ If `cargo` is not found, run `source "$HOME/.cargo/env"` first.
 - Search tools skip git-ignored directories. Any new code that git-ignores a
   clone must go through `manifest::ignore_clones`, which also writes `.ignore`.
 - Tests assert on exact output text; when wording changes, update them together.
-- The generated `CLAUDE.md` block is in every turn's context. It holds the table,
-  the connections and three lines; put new guidance in a command's own output or
-  in `monolit --help` (`WHEN_TO_USE` in `src/main.rs`), not there.
+- The generated `CLAUDE.md` block is in every turn's context. It holds the table
+  (repo, stack, what it is), the connections and four lines; a test caps its
+  size. Put new guidance in a command's own output or in `monolit --help`
+  (`WHEN_TO_USE` in `src/main.rs`), not there. A repo's build and test commands
+  go in its rule file, which loads when work starts in that repo.
 - Snapshots, units and checks must not write into a clone, its `.git` included:
   no stash, ref or object. Read with git, store under `.monolit/`.
 - Tests that depend on the time set `MONOLIT_NOW` (seconds since 1970).
