@@ -163,4 +163,15 @@ spends no tokens.
 
 ### Reported
 
-Nothing yet.
+From one workspace of 14 repos, 12 months of history:
+
+- Commits were grouped by ticket id. About a third of the subjects carry one;
+  several repos use none.
+- 562 change sets touched more than one repo, and 506 of those touched no two
+  repos with a dependency between them.
+
+| Boundary | Language | Sets | Hit | Seams: recall | Seams: precision | Importers: recall | Importers: precision | Passes |
+|---|---|---|---|---|---|---|---|---|
+| A | JavaScript | 2 | 0% | 0% | - | 0% | 0% | no |
+| B | Python | 40 | 88% | 50% | 21% | 68% | 10% | no |
+| C | Python | 34 | 91% | 20% | 11% | 37% | 5% | no |
