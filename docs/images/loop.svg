@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 256" role="img" aria-labelledby="t d">
+  <title id="t">A session with monolit, start to finish</title>
+  <desc id="d">Five steps in a row. One: a session starts, and a hook snapshots uncommitted work and syncs. Two: monolit next says what needs doing, most urgent first. Three: find, refs and deps --seams show definitions, uses and what crosses between repos. Four: when a turn ends, check, test and guard run on what the change reaches, and a failure keeps the turn going. Five: feature pr opens a linked pull request per repo, in merge order.</desc>
+  <defs>
+    <linearGradient id="track" gradientUnits="userSpaceOnUse" x1="132" y1="0" x2="1068" y2="0">
+      <stop offset="0" stop-color="#5eead4"/>
+      <stop offset="0.55" stop-color="#818cf8"/>
+      <stop offset="1" stop-color="#f0abfc"/>
+    </linearGradient>
+    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#1b2240"/>
+    </pattern>
+    <clipPath id="card"><rect width="1200" height="256" rx="18"/></clipPath>
+  </defs>
+  <style>
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .lit { opacity: 0.35; animation: lit 10s linear infinite; }
+    @keyframes lit { 0%, 22%, 100% { opacity: 0.35; } 2%, 12% { opacity: 1; } }
+    @media (prefers-reduced-motion: reduce) { .lit { animation: none; opacity: 0.8; } .runner { display: none; } }
+  </style>
+
+  <g clip-path="url(#card)">
+    <rect width="1200" height="256" fill="#0b1021"/>
+    <rect width="1200" height="256" fill="url(#dots)"/>
+  </g>
+  <rect x="0.75" y="0.75" width="1198.5" height="254.5" rx="18" fill="none" stroke="#232b4d" stroke-width="1.5"/>
+
+  <path id="rail" d="M132 78H1068" fill="none" stroke="#2c3663" stroke-width="2.5" stroke-linecap="round"/>
+  <circle class="runner" r="5" fill="#e6e9f5" opacity="0">
+    <set attributeName="opacity" to="1"/>
+    <animateMotion dur="10s" keyPoints="0;1;1" keyTimes="0;0.8;1" calcMode="linear" repeatCount="indefinite"><mpath href="#rail"/></animateMotion>
+  </circle>
+
+  <g>
+    <circle cx="132" cy="78" r="22" fill="#111832" stroke="#2c3663" stroke-width="2"/>
+    <circle class="lit" style="animation-delay: 0s" cx="132" cy="78" r="22" fill="none" stroke="url(#track)" stroke-width="3"/>
+    <text class="sans" x="132" y="84" fill="#e6e9f5" font-size="16" font-weight="600" text-anchor="middle">1</text>
+    <text class="sans" x="132" y="142" fill="#e6e9f5" font-size="19" font-weight="600" text-anchor="middle">Session starts</text>
+    <text class="mono" x="132" y="170" fill="#5eead4" font-size="14.5" text-anchor="middle">snapshot · sync</text>
+    <text class="sans" x="132" y="199" fill="#8b93b8" font-size="14.5" text-anchor="middle">a hook saves uncommitted</text>
+    <text class="sans" x="132" y="219" fill="#8b93b8" font-size="14.5" text-anchor="middle">work, then syncs</text>
+  </g>
+  <g>
+    <circle cx="366" cy="78" r="22" fill="#111832" stroke="#2c3663" stroke-width="2"/>
+    <circle class="lit" style="animation-delay: 2s" cx="366" cy="78" r="22" fill="none" stroke="url(#track)" stroke-width="3"/>
+    <text class="sans" x="366" y="84" fill="#e6e9f5" font-size="16" font-weight="600" text-anchor="middle">2</text>
+    <text class="sans" x="366" y="142" fill="#e6e9f5" font-size="19" font-weight="600" text-anchor="middle">What needs doing</text>
+    <text class="mono" x="366" y="170" fill="#5eead4" font-size="14.5" text-anchor="middle">monolit next</text>
+    <text class="sans" x="366" y="199" fill="#8b93b8" font-size="14.5" text-anchor="middle">most urgent first;</text>
+    <text class="sans" x="366" y="219" fill="#8b93b8" font-size="14.5" text-anchor="middle">silent when all is well</text>
+  </g>
+  <g>
+    <circle cx="600" cy="78" r="22" fill="#111832" stroke="#2c3663" stroke-width="2"/>
+    <circle class="lit" style="animation-delay: 4s" cx="600" cy="78" r="22" fill="none" stroke="url(#track)" stroke-width="3"/>
+    <text class="sans" x="600" y="84" fill="#e6e9f5" font-size="16" font-weight="600" text-anchor="middle">3</text>
+    <text class="sans" x="600" y="142" fill="#e6e9f5" font-size="19" font-weight="600" text-anchor="middle">Find your way</text>
+    <text class="mono" x="600" y="170" fill="#5eead4" font-size="14.5" text-anchor="middle">find · refs · deps --seams</text>
+    <text class="sans" x="600" y="199" fill="#8b93b8" font-size="14.5" text-anchor="middle">definitions, uses, and what</text>
+    <text class="sans" x="600" y="219" fill="#8b93b8" font-size="14.5" text-anchor="middle">crosses between repos</text>
+  </g>
+  <g>
+    <circle cx="834" cy="78" r="22" fill="#111832" stroke="#2c3663" stroke-width="2"/>
+    <circle class="lit" style="animation-delay: 6s" cx="834" cy="78" r="22" fill="none" stroke="url(#track)" stroke-width="3"/>
+    <text class="sans" x="834" y="84" fill="#e6e9f5" font-size="16" font-weight="600" text-anchor="middle">4</text>
+    <text class="sans" x="834" y="142" fill="#e6e9f5" font-size="19" font-weight="600" text-anchor="middle">Turn ends</text>
+    <text class="mono" x="834" y="170" fill="#5eead4" font-size="14.5" text-anchor="middle">check · test · guard</text>
+    <text class="sans" x="834" y="199" fill="#8b93b8" font-size="14.5" text-anchor="middle">only what the change reaches;</text>
+    <text class="sans" x="834" y="219" fill="#8b93b8" font-size="14.5" text-anchor="middle">a failure keeps the turn going</text>
+  </g>
+  <g>
+    <circle cx="1068" cy="78" r="22" fill="#111832" stroke="#2c3663" stroke-width="2"/>
+    <circle class="lit" style="animation-delay: 8s" cx="1068" cy="78" r="22" fill="none" stroke="url(#track)" stroke-width="3"/>
+    <text class="sans" x="1068" y="84" fill="#e6e9f5" font-size="16" font-weight="600" text-anchor="middle">5</text>
+    <text class="sans" x="1068" y="142" fill="#e6e9f5" font-size="19" font-weight="600" text-anchor="middle">Ship</text>
+    <text class="mono" x="1068" y="170" fill="#5eead4" font-size="14.5" text-anchor="middle">feature pr</text>
+    <text class="sans" x="1068" y="199" fill="#8b93b8" font-size="14.5" text-anchor="middle">a linked pull request</text>
+    <text class="sans" x="1068" y="219" fill="#8b93b8" font-size="14.5" text-anchor="middle">per repo, in merge order</text>
+  </g>
+</svg>

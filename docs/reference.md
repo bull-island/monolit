@@ -1,0 +1,777 @@
+# monolit reference
+
+Every command, setting and guarantee. The [README](../README.md) is the tour,
+and `monolit --help` ends with when to reach for which command.
+
+[Start](#start) ·
+[Commands](#commands) ·
+[Sync](#sync) ·
+[What to do next](#what-to-do-next) ·
+[Status](#status) ·
+[IDE git roots](#ide-git-roots) ·
+[Snapshots](#snapshots-of-uncommitted-work) ·
+[Modes](#modes) ·
+[Units](#units-a-log-of-work-that-is-not-committed-yet) ·
+[The leak guard](#keeping-the-workspace-out-of-the-repos) ·
+[How the repos connect](#how-the-repos-connect) ·
+[Testing](#testing-only-what-a-change-can-reach) ·
+[Checks and timings](#checks-and-how-long-things-take) ·
+[Features](#features-one-change-across-several-repos) ·
+[The code map](#the-code-map) ·
+[Which commands get used](#which-commands-get-used) ·
+[Developing](#developing) ·
+[Roadmap](#roadmap)
+
+## Start
+
+In a folder that already holds your clones:
+
+```sh
+cd ~/work
+monolit init      # adopts every clone found here
+monolit sync      # fetch, record commits, generate the map
+monolit deps      # which repo uses which package from which other repo
+```
+
+Or from nothing: `monolit init`, then `monolit add <git-url>` per repo, then
+`monolit sync`. To bring one more repo into a workspace that is in use,
+`monolit add <git-url>` and then `monolit sync <name>`, which clones that repo
+and leaves every other clone exactly as it is.
+
+`init` and `sync` write only top-level files (`monolit.toml`, `monolit.lock`,
+`CLAUDE.md`, `.claude/rules/`, `.gitignore`, `.ignore`, `.monolit/`). An
+existing top-level git repo is kept; otherwise one is created. Inside a clone,
+`sync` fetches, and fast-forwards only a clean checkout of the tracked branch.
+
+The clones are git-ignored at the top level but un-ignored in `.ignore`, so
+ripgrep-based tools (Claude Code's Grep included) still search them.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `init` | Create `monolit.toml` here, adopting clones already present. |
+| `add <url> [--name N] [--branch B]` | Register a repo. |
+| `sync [repo...] [--rebase] [--no-map] [--commit]` | Clone or fetch every repo, or only those named, fast-forward what is safe, write the lock, refresh the map. |
+| `next` | What needs attention now, most urgent first, each with its command. Nothing when all is well. |
+| `status [--verbose]` | Each repo's branch, distance from upstream and what needs attention. No fetch. |
+| `snapshot` | Save every repo's uncommitted and untracked work under `.monolit/snapshots/`. |
+| `snapshot list [repo]` / `show <repo> <id>` / `restore <repo> <id>` | List snapshots, print one's patch, or put one back into a clean checkout. |
+| `mode [prototype\|production]` | Show the workspace's mode, or switch it. |
+| `unit start <name>` / `done` | Open and close a named piece of work; closing records the files it touched and a patch per repo. |
+| `unit list` / `log` | Every unit with its files, marking those more than one unit touched; `log` prints a Markdown table. |
+| `guard` | The guarded words (by default `monolit`) in the lines a repo would gain. Fails if there are any. |
+| `schedule install [--every MIN]` / `status` / `remove` | Snapshot and sync on a timer in the background (macOS). |
+| `hook install [--test] [--check] [--guard]` / `remove` | Snapshot and sync when a Claude Code session starts; with `--test`, `--check` or `--guard`, run that after every turn. |
+| `map` | Regenerate the code map from the lock. |
+| `find <name>` | File, line and signature of matching definitions, across all repos, including local branches and uncommitted work. |
+| `refs <name>` | Every use of a name across all repos, counted per repo. Whole-word text search of the working trees. |
+| `deps [--suggest]` | Which repos depend on which, and how far each git pin is behind. `--suggest` lists what could be tidied. |
+| `deps --seams [--json] [repo...]` | What crosses each boundary: the definitions of one repo that another imports, implements or extends, and where. |
+| `test [--dry-run] [--force] [--quiet] [repo...]` | Test the repos a local change can reach, skipping what already passed. |
+| `check [--dry-run] [--force] [--quiet] [repo...]` | Run each changed repo's own format, lint and type-check command, skipping what already passed. |
+| `hold <repo>...` / `release <repo>...` | Keep the checks off a repo while its files are being changed, and let them run again. |
+| `check --explain [repo...]` / `--accept <repo>` / `--confirm <repo>` | Set a check beside what the repo's CI declares; take up a suggested check; record that a check has been compared. |
+| `timings [--json]` | How long each repo's checks and tests take, from the runs monolit made. |
+| `usage [--days N]` | Which commands have been run in this workspace, by whom, and which never were. |
+| `link` / `unlink` | Make Rust consumers build against the sibling clones, and undo it. |
+| `artifact check` / `update [--force]` | Compare, or regenerate, copies of files one repo generates for others. |
+| `feature start <name> <repo>...` | Branch those repos and write a brief at `features/<name>.md`. |
+| `feature pr <name> [--ready] [--force] [--title T]` | Push, and open a linked pull request per repo. |
+| `feature status [name]` | Commits, push state and each pull request's stage. |
+| `feature finish <name>` | Delete the branch wherever its pull request merged. |
+
+## Sync
+
+- A clean checkout of the tracked branch is fast-forwarded. A checkout on
+  another branch is only reported as behind.
+- `--rebase` rebases a branch that is behind. Conflicts are rolled back, and a
+  checkout with uncommitted changes is never rebased.
+- `monolit sync backend frontend` syncs only those repos. The others are not
+  fetched and their checkouts do not move; the lock and the map are still
+  rewritten for the whole workspace, from what each clone last fetched.
+- Up to eight repos are fetched at once.
+- One unreachable repo does not stop the others; the command exits non-zero.
+- Two syncs never overlap in a workspace: the second fails at once.
+- `--commit` commits the generated top-level files and nothing else. Note that
+  the map lives inside `CLAUDE.md`, so that whole file is committed.
+
+**Merging the default branch in.** With `merge_default = true` under `[sync]`
+in `monolit.toml`, a repo that works on another branch (its `branch` key) also
+gets its default branch from origin: the local copy is fast-forwarded, then
+merged into the working branch. A merge, not a rebase, because the working
+branch may be pushed. It is skipped while that branch is not checked out or has
+uncommitted changes; a merge that conflicts is rolled back; nothing is pushed.
+When the repo has a `check`, the merge must pass it, run on the files the merge
+changed, or it is rolled back too; the check's output is in
+`.monolit/logs/merge-check/<repo>.log`.
+
+Rolling a merge back never costs work done while its check ran. Edits to files
+the merge did not touch stay where they are. If a file the merge changed has
+been edited since, or the branch has gained a commit or been left, the merge is
+kept instead, and the repo's row names what was in the way and the
+`git reset --keep <commit>` that undoes it.
+
+**Waiting for quiet.** A sync started by the timer or the session hook (below)
+always fetches and writes the lock and the map, but moves checkouts only when
+nothing is at work on them. It asks twice: as it starts, and again for each
+repo once its fetch is done, just before that checkout would move:
+
+```toml
+[sync]
+merge_default = true
+quiet_minutes = 15                  # default: no agent tool use for this long
+hold_while_listening = [8080, 4200] # an app running from the clones
+```
+
+When either `merge_default` or `hold_while_listening` is set, `monolit hook
+install` adds a `PreToolUse` hook that marks the workspace busy on each tool
+call. A held repo (`monolit hold`) is never moved. A sync you run yourself does
+not wait.
+
+**On a timer.** `monolit schedule install [--every 15]` installs a launchd
+agent (default: every 60 minutes) that snapshots uncommitted work (below), then
+runs the plain safe sync, and logs to `.monolit/sync.log`. It fails rather than wait on a credential prompt, so a
+repo needing one shows as `FAILED` in the log. macOS only.
+
+**On session start.** `monolit hook install` adds a `SessionStart` hook to
+`.claude/settings.json`, leaving other settings alone. It runs the same
+snapshot and sync in the background, with the same log, and puts the output of
+`monolit next` (below) in front of the session. The hooks name no path on this
+machine: they run `monolit` from `PATH` in the folder Claude Code opened, so the
+settings file can be committed with the workspace.
+
+**After every Claude turn.** `monolit hook install --test` also adds a `Stop`
+hook that runs `monolit test --quiet` when Claude finishes a turn. A new failure
+keeps the turn going and hands Claude the end of the failing output. The same
+failure with nothing changed since is not rerun or reported again, so Claude is
+never held in a turn it cannot finish. Passing states are cached, so a turn
+that changed nothing costs no test time.
+
+All of these run the `monolit` binary that installed them; reinstall if it moves.
+
+## What to do next
+
+`monolit next` reads what `status` reads and prints at most eight lines, most
+urgent first, each ending in the command that deals with it:
+
+```
+1 guarded word in what backend would gain: `monolit guard` lists them, to take out before committing
+backend and frontend: uncommitted work with no snapshot in the last hour: `monolit snapshot`
+frontend: 6 behind origin/main with 3 files changed on both sides: `monolit status --verbose` lists them, to look at before rebasing
+```
+
+It prints nothing, and exits zero, when all is well. In order, it reports:
+guarded words in a diff; a background check that is running or has failed;
+uncommitted work with no snapshot from the last hour; in prototype mode, work
+outside any unit; a copy that differs from the file it is copied from
+(artifacts with a `command` are not run to find out); a checkout that is behind
+with files changed on both sides; a lock that records another branch than
+`monolit.toml` names; in prototype mode, extra worktrees and branches; a check confirmed against an older CI setup; repos not yet cloned.
+
+`monolit hook install` makes every new or resumed Claude Code session open on
+this output, after taking a snapshot: at most eight lines, once per session,
+and none at all when there is nothing to do.
+
+**Each command says what comes next.** Guidance an agent has to remember goes
+unused; a hint in the output of the command it just ran gets read. So:
+
+| After | The output points to |
+|---|---|
+| `init` | `add <git-url>`, then `sync` |
+| `add` | `sync <name>` |
+| `sync`, a branch that is behind | `sync --rebase` |
+| `sync`, a repo that failed | `sync <repo>` |
+| `status` | `status --verbose`, `snapshot`, `guard`, `unit start`, `check --explain`, as each applies |
+| `find`, nothing found | `refs <name>` |
+| `test`, a consumer of an artifact | `artifact update` |
+| `check`, no check configured | `check --explain <repo>` |
+| `check --explain` | `check --accept` or `check --confirm` |
+| `artifact check`, a stale copy | `artifact update`, or `artifact update --force` to rerun an `after` command |
+| `snapshot`, `snapshot list` | `snapshot restore`, `snapshot show` |
+| `snapshot restore`, refused | the `git apply` and `tar` commands to do it by hand |
+| `unit start` | `unit done` |
+| `unit done` | `unit list`, `unit log` |
+| `feature start` | `feature pr <name>` |
+| `feature finish` | `sync` |
+| `link` | `unlink` |
+| `schedule install` | `schedule status` |
+| `timings`, nothing timed | `check`, `test` |
+| a refused branch or worktree in prototype mode | `unit start <name>` |
+
+`monolit --help` ends with a short list of when to reach for which command.
+
+## Status
+
+`monolit status` prints one line per repo and writes nothing. Beside the
+branch and the distance from upstream, a repo's line says, only when true:
+
+| It says | Meaning |
+|---|---|
+| `uncommitted changes` | Tracked files differ from `HEAD`. |
+| `N files changed on both sides` | The checkout is behind, and these files changed both upstream and locally (committed or not) since the two parted. |
+| `never snapshotted`, `last snapshot 3 hours ago` | There is uncommitted work, and no snapshot from the last hour holds it. |
+| `N extra worktrees` | Worktrees besides the clone itself. |
+| `N extra local branches` | Local branches other than the tracked one and the one checked out. The remote's default branch is left out while it holds no commit the remote's lacks. |
+| `monolit.lock records main` | `monolit.toml` names another branch than the lock, so the lock and the map describe the wrong one until `monolit sync <repo> --commit`. |
+| `N guarded words in the diff` | See the leak guard below. |
+
+`monolit status --verbose` names the files, worktrees and branches.
+
+"Changed on both sides" is a forecast of where a rebase or merge could
+conflict, made from file names alone: two edits to different parts of one file
+are counted, and nothing is merged to find out, because a trial merge would
+write into the clone.
+
+## IDE git roots
+
+IntelliJ shows a clone's git state only when `.idea/vcs.xml` lists its
+directory as a git root; a clone that is not listed looks like a folder of
+ignored files. To have monolit keep that list in step:
+
+```toml
+[ide]
+intellij = true
+```
+
+- After `add` and `sync`, every clone has a mapping in `.idea/vcs.xml`.
+  Missing ones are added after those already there, in the file's own
+  indentation.
+- The file stays yours. Mappings monolit did not add (a worktree you mapped by
+  hand, say) are never removed or reordered. The ones it added are recorded in
+  `monolit.lock`, and only those are removed when a repo leaves the workspace.
+- Nothing happens unless the top level has an `.idea/` directory.
+- In production mode the worktrees of each clone are git roots too. Prototype
+  mode keeps to the clones and removes the worktree roots monolit added.
+- With the option off, `status` says `not a git root in the IDE` for a clone
+  with no mapping, and `init` asks (at a terminal) or points it out.
+
+## Snapshots of uncommitted work
+
+Work that is not committed exists in one place. `monolit snapshot` copies it
+out of every repo that has any, into `.monolit/snapshots/<repo>/<UTC time>/`:
+
+- `base`: the commit and branch the work sits on;
+- `tracked.patch`: `git diff --binary HEAD`, staged and unstaged together;
+- `untracked.tar`: the untracked files that are not git-ignored.
+
+```sh
+monolit snapshot                          # every repo with uncommitted work
+monolit snapshot list [repo]              # time, base commit and size
+monolit snapshot show backend latest      # the patch, on stdout
+monolit snapshot restore backend latest   # or a timestamp from the list
+```
+
+- **Automatic.** The timer (`schedule install`) and the session-start hook
+  (`hook install`) both take a snapshot before they sync. A tree identical to
+  its latest snapshot is not saved again.
+- **Nothing is written into a clone.** No stash, no ref, no object: the copy
+  is made by reading. A snapshot holds work as it was in the working tree, so a
+  file that was staged comes back unstaged.
+- **Restore is cautious.** It restores only into a clean working tree whose
+  `HEAD` is the commit the snapshot was taken at. Otherwise it changes nothing
+  and prints the `git apply` and `tar` commands to do it by hand. It never
+  resets, checks out or stashes.
+- **Kept** in full for 24 hours, then the last of each day for 7 days. A
+  repo's latest snapshot is never dropped, however old.
+- **Large files.** An untracked file over 20 MB is named in the snapshot's
+  `left-out` file and not copied.
+- **Never committed.** `.monolit/` is git-ignored at the top level, and the
+  snapshot directory ignores itself as well.
+
+```toml
+[snapshots]
+keep_all_hours = 24
+keep_days = 7
+max_file_mb = 20
+```
+
+## Modes
+
+A workspace is worked in one of two ways, and says which:
+
+```toml
+[workspace]
+mode = "prototype"     # or "production", the default
+```
+
+- **Prototype**: one large change built across several repos before any of it
+  is reviewed. One working branch per repo, everything uncommitted, no new
+  branches or worktrees, and a log of units so the pull requests can be split
+  later.
+- **Production**: ordinary work. Branches and worktrees are welcome, and
+  `feature` is how one change spans repos.
+
+`monolit mode` prints the mode. `monolit mode prototype` (or `production`)
+writes it to `monolit.toml`, regenerates the `CLAUDE.md` block, and reinstalls
+the hooks if any are installed.
+
+| | Prototype | Production |
+|---|---|---|
+| Claude creating a branch or worktree in a repo | Refused by a `PreToolUse` hook, in one line that points to `monolit unit start` | Allowed |
+| Extra worktrees and local branches in `status` | Counted, and called a problem | Counted |
+| Uncommitted work with no unit open | `status` says so | Not mentioned |
+| `feature start` | Refused, with the reason | As usual |
+| IDE git roots | Clones only | Clones and their worktrees |
+| Snapshots | On | On |
+
+- The hook is installed by `monolit hook install` while the mode is prototype.
+  It reads Claude's shell commands for `git worktree add`, `git switch -c`,
+  `git checkout -b` and `git branch <new>` aimed at a managed repo. It does not
+  touch your own terminal, and the top-level repository is yours to branch.
+- The generated `CLAUDE.md` block carries one line naming the mode and its
+  rule. Switching mode rewrites that line and nothing else.
+- Leaving prototype mode with a unit open is refused until the unit is closed.
+
+## Units: a log of work that is not committed yet
+
+When a large change is built across several repos before any of it is
+committed, the record of which piece touched which files is what later lets it
+be split into pull requests. A unit keeps that record.
+
+```sh
+monolit unit start api-fields    # snapshots every repo: the unit's "before"
+# ...work as usual, committing nothing...
+monolit unit done                # snapshots again and records what changed between
+monolit unit list
+monolit unit log >> progress.md  # a Markdown table, wherever you keep your log
+```
+
+- **One unit is open at a time.** Starting a second says which is open.
+- **What is recorded**, under `.monolit/units/<name>/`: the two snapshots of
+  each repo, the files that differ between them, and one patch per repo.
+- **The patch is the unit's own change.** It is the difference between the two
+  snapshots, not against `HEAD`, so a second unit over a file the first one
+  already edited records only what the second did.
+- **Shared files are marked.** `unit list` puts a `*` on every file more than
+  one unit touched and names the units; these are where a later split needs
+  thought.
+- **`status`** shows the open unit. In prototype mode it also says `no unit
+  open` once any repo holds work that no unit covers.
+- The snapshots an open unit starts from are kept until it is closed.
+
+## Keeping the workspace out of the repos
+
+Colleagues do not have monolit, so nothing in a repo should tell them to run
+it. `monolit guard` looks for the word `monolit` in what each repo is about to
+gain and fails if it finds it:
+
+```
+repo      file:line           word
+backend   src/openapi.rs:14   monolit
+```
+
+- **What is read.** Only added lines: what the working tree adds to the point
+  where the checkout left its upstream branch (committed or not), plus
+  untracked files that are not git-ignored. A word already upstream is not
+  reported. Matching ignores case. The text of a line is never printed.
+- **Which words.** `monolit` unless the manifest says otherwise; an empty list
+  turns the guard off:
+
+  ```toml
+  [guard]
+  words = ["monolit", "our-workspace-folder"]
+  ```
+
+- **In `status`.** A repo with hits shows `N guarded words in the diff`.
+- **After every Claude turn.** `monolit hook install --guard` adds a `Stop`
+  hook that runs the same scan. Any hit fails the turn: the rows go back to
+  Claude, and it cannot finish until the words are gone. It fails rather than
+  warns on purpose. To let a word through, take it out of `[guard] words`.
+
+## How the repos connect
+
+monolit reads `Cargo.toml`, `package.json` and `pyproject.toml`. When one repo
+requires a package another publishes, that is a dependency: `monolit deps`
+lists them, the map tells an agent what a change affects, and a feature's pull
+requests are listed in merge order, producers first.
+
+A dependency that only development needs is marked `dev only` wherever it is
+named: Cargo's `dev-dependencies`, npm's `devDependencies`, Python's dependency
+groups and the extras called `dev`, `test`, `tests`, `testing`, `docs` or
+`lint`. A build dependency is not one, since the repo cannot be built without
+it. Such a dependency is treated as the weaker tie it is:
+
+- `monolit test` still follows it, because the consumer's tests are what it is
+  for.
+- It orders two repos for merging only where nothing they build or run with
+  says the opposite.
+- It does not make a circle in `deps --suggest`.
+
+A member of a Cargo workspace that writes `workspace = true` takes its
+requirement from the workspace's root manifest, and counts as development-only
+or not by the section the member puts it in. What the root offers and no member
+takes is not a dependency.
+
+`monolit deps --suggest` lists what could be tidied: git pins that have fallen
+behind or are missing, one package required in different ways by different
+repos, repos that depend on each other in a circle, and outside packages
+required a breaking version apart. The generated instructions tell Claude to
+present these as suggestions and not to act on them unasked.
+
+`monolit deps --seams` lists what crosses each of those boundaries: the public
+definitions of the producer's package that the consumer's code imports or
+names, where each is defined, where it is used, and which of the consumer's
+types implement or extend it. That is the part of a package a change can break
+another repo with.
+
+```
+$ monolit deps --seams backend
+backend uses 2 of the 5 public definitions of `shared-lib`
+name           kind    defined in                     used in
+Item           struct  shared-lib/src/model.rs:7      backend/src/routes.rs:1
+validate_name  fn      shared-lib/src/validate.rs:20  backend/src/routes.rs:1
+```
+
+- Name repos to see only the boundaries they are on. `--json` prints every
+  seam in full.
+- An `implemented by` column appears where a consumer has an `impl Trait for`,
+  a Python subclass, or a class that `extends` or `implements`.
+- It reads the symbol index, for Rust, Python, TypeScript and JavaScript, and
+  like `find` it counts work that is not committed yet.
+- Names are matched as names; nothing is type-checked. What is reached only
+  through a glob import, under another name after a re-export, or as a method
+  on a value is not seen. A name the package defines in several places is
+  listed at each, unless the import's path says which is meant.
+
+Whether this is the right thing to show an agent is not established.
+`bench/score_seams.py` checks it against a workspace's own history: when past
+work changed both sides of a dependency, were the consumer files that changed
+the ones the seams name? It reads `git log` only and spends no tokens.
+
+Files copied between repos, such as a generated API spec, are declared:
+
+```toml
+[[artifacts]]
+name = "openapi"
+from = "backend"
+command = "cargo run --quiet --bin gen-openapi"   # or: path = "openapi.json"
+copies = ["frontend/openapi.json", "py-client/openapi.json"]
+```
+
+`monolit artifact check` fails if a copy is stale; `update` regenerates them
+from the producer's working tree. `command` runs through `sh`, so trust
+`monolit.toml` as you would a Makefile.
+
+A consumer often generates code of its own from its copy. Name that step and
+`update` runs it, in the consumer, whenever it rewrites the copy:
+
+```toml
+[[artifacts]]
+name = "openapi"
+from = "backend"
+path = "spec/openapi.json"
+copies = ["frontend/api/openapi.json"]
+after = { "frontend/api/openapi.json" = "npm run generate-client" }
+```
+
+- `update` runs the command only for a copy it rewrote. `update --force` runs
+  every `after` command, also where the copy was already in step.
+- A failing command is named in the copy's row, the end of its output is
+  printed, and `update` exits non-zero.
+- `check` never runs it. For a copy that is in step it prints one line saying
+  that `monolit artifact update --force` regenerates.
+- This runs a command inside a managed repo, and the command writes that
+  repo's own generated files. That is the same kind of write as copying the
+  artifact there, and it happens only because the manifest asks for it.
+
+An artifact that cannot be produced (its source file is not there yet, or its
+generator fails) becomes a row saying `cannot produce: <reason>`. The other
+artifacts are still checked or updated, and the command exits non-zero.
+
+## Testing only what a change can reach
+
+```sh
+monolit test --dry-run     # which repos would be tested, and why
+monolit test               # run them, producers first
+monolit test backend       # as if backend had changed
+monolit test --force       # rerun even what already passed
+monolit test --quiet       # print only the end of what failed
+```
+
+- **Which repos.** Those with local commits or edits, plus every repo that
+  depends on them. A failure does not stop the rest.
+- **Skipping.** A repo is not rerun if its fingerprint matches its last passing
+  run: its test command, its content (git-ignored files excluded), and the
+  content of everything it depends on. Use `--force` after changing something
+  outside the repos, such as a toolchain.
+- **Quiet.** `--quiet` keeps each repo's output in `.monolit/test-logs/` and
+  prints the last 40 lines of failures only, so a passing run costs an agent
+  almost no tokens.
+- **What runs.** Each repo's `test` command in `monolit.toml`, or the one its
+  build files imply. A selective runner fits here, for example
+  `test = "uv run pytest --testmon"`.
+- **Linking.** Consumers are linked to changed producers for the run, so tests
+  see the local change. Rust: as `monolit link`, undone afterwards. Python: the
+  producers' source directories go on `PYTHONPATH`, which covers pure-Python
+  code only. npm: not yet; such consumers are listed.
+
+## Checks, and how long things take
+
+A repo's check is its own format, lint and type-check sequence, as one shell
+command run from the repo's root:
+
+```toml
+[repos.backend]
+url = "git@github.com:acme/backend.git"
+check = "task lint"
+
+[repos.frontend]
+url = "git@github.com:acme/frontend.git"
+check = "npx eslint {files} && npx tsc --noEmit"
+```
+
+```sh
+monolit check              # every repo with local changes
+monolit check backend      # the named repos, changed or not
+monolit check --dry-run    # what would run, and how long each is expected to take
+monolit check --quiet      # print only the end of what failed
+```
+
+- **Only the repo itself.** A check is about a repo's own files, so repos
+  that depend on it are not checked.
+- **`{files}`** becomes the files the checkout changes against upstream, plus
+  untracked ones, each quoted for the shell by monolit. With nothing changed
+  there is nothing to run.
+- **Never guessed.** A repo without `check` is reported as `no check
+  configured`. `monolit check --explain` may suggest one (a `check` or `lint`
+  task in a Taskfile, a `check` or `lint` package script), and
+  `monolit check --accept <repo>` writes that suggestion into `monolit.toml`.
+- **Skipping.** As with tests: a repo whose check passed is not checked again
+  until its content or its command changes. `--force` reruns.
+- **Output.** `--quiet` keeps each repo's output in `.monolit/check-logs/`.
+
+**Is it the right check?** A check is right when it predicts what the repo's
+CI will say. monolit cannot prove that, so it helps a person compare:
+
+```sh
+monolit check --explain backend   # the check, beside what the repo declares
+monolit check --confirm backend   # "I compared them; it covers it"
+```
+
+`--explain` prints the configured command and where it came from, then what
+the repo declares for itself: the `run:` steps of its GitHub workflows, its
+pre-commit hooks, and any Taskfile task or package script named `check`,
+`lint`, `typecheck` or `test`. `--confirm` records a hash of those files. When
+a later change to them arrives, `status` says `check for <repo> was confirmed
+against an older CI setup`. Confirmations are kept in `.monolit/`, per machine.
+
+**After every Claude turn.** `monolit hook install --check` adds a `Stop` hook
+that checks the repos with local changes:
+
+- A check that usually takes up to two minutes runs there and then. A new
+  failure keeps the turn going and is handed to Claude once.
+- A slower check does not hold the turn. It starts in the background, one per
+  repo at a time, and changes that arrive while it runs are covered by a single
+  follow-up run. Its result is handed to Claude once, at the end of the first
+  turn after it finishes; until then `status` shows `check of <repo> running
+  since ...`.
+- "Usually" is the median of the command's last 30 runs. A command counts as
+  fast until it has been timed three times.
+- A check always runs to completion. monolit never times one out or kills it,
+  and ending the session leaves a background check running.
+
+**While an agent is still writing.** A repo that is part-way through a change
+fails its check for reasons that are not faults. `monolit hold <repo>` keeps
+that repo out of the after-turn check, and out of `monolit check` unless it is
+named; `monolit release <repo>` puts it back. Holds are per repo, so a repo
+whose work is finished is checked without waiting for another's. `status` and
+`next` show `checks of <repo> held since ...`, so a hold that outlived its work
+is seen. Holds are kept in `.monolit/holds/`, per machine.
+
+```toml
+[checks]
+slow_after_seconds = 120
+```
+
+**Timings.** Every check or test that actually runs (not one skipped as
+already passed) adds a line to `.monolit/timings.jsonl`. `monolit timings`
+reads them back, over the last 30 runs of each repo's current command:
+
+```
+repo      kind   runs  average  median  slowest  last   last run
+backend   check  12    41s      38s     1m10s    36s    2 hours ago
+backend   test   9     1m37s    1m35s   2m02s    1m41s  2 hours ago
+frontend  check  4     2m05s    2m01s   2m30s    2m01s  1 day ago
+frontend  test   0     -        -       -        -      never
+```
+
+A changed command starts a history of its own, so an old slow command does not
+skew the figures. `--json` prints the same rows. `check --dry-run` and
+`test --dry-run` show each command's median as `expected`. Timings are only as
+complete as the runs that go through monolit, which is what the hooks are for.
+
+`monolit link` on its own writes a `[patch]` table to a top-level
+`.cargo/config.toml`, so nothing inside a repo changes. While linked, a
+consumer's `Cargo.lock` records the local path; do not commit that.
+
+## Features: one change across several repos
+
+A feature is a branch of the same name in each repo it touches. It is
+production mode's way to span repos; in prototype mode `feature start` is
+refused.
+
+```sh
+monolit feature start orders-v2 backend frontend
+$EDITOR features/orders-v2.md        # summary, a section per repo, private notes
+# ...commit in each repo as usual...
+monolit feature pr orders-v2         # one draft pull request per repo, cross-linked
+monolit feature status
+monolit feature finish orders-v2     # after merging
+```
+
+- New pull requests take their description from the brief. After that monolit
+  only rewrites the list of links, so edits made on GitHub survive.
+- `finish` deletes a branch only if its tip is the merged commit and nothing is
+  uncommitted.
+- A rebased branch needs `--force` (`--force-with-lease`).
+- Pull requests go through the GitHub CLI (`gh`) with your own login.
+
+## The code map
+
+Every sync writes three layers, so an agent pays only for what it needs:
+
+1. **Index** in the top-level `CLAUDE.md`: one row per repo saying what it is,
+   how the repos connect, and four lines, each tied to the moment it applies
+   (before creating a branch, before ending a turn, before starting an agent,
+   after adding a repo). Always in context, so it is kept small: how to build
+   and test a repo is in its repo map, and the rest is in `monolit --help`.
+   Text outside the generated block is left alone.
+2. **Repo maps** in `.claude/rules/monolit-<repo>.md`, loaded only when the
+   agent works in that repo: its stack, commands and connections.
+3. **Symbol index** in `.monolit/cache/`, queried with `monolit find` and
+   `monolit deps --seams`: each file's definitions, what it imports and what
+   its types are built on.
+
+It is built by parsing (tree-sitter: Rust, Python, TypeScript, JavaScript, C,
+C++) from the locked commits, so it costs no model tokens and is the same for
+everyone on the same lock. `find` also parses, at query time, every file that
+differs from the locked commit in a working tree: commits on a local branch,
+uncommitted edits and new files. Deleted files drop out. After a
+`sync --no-map` the index is of an older commit, and the files changed since
+are parsed the same way. An index written by another version of monolit is not
+answered from: `find` and `deps --seams` say to run `monolit map`, which a sync
+does anyway.
+
+The repo maps can also list each repo's source files and public definitions.
+That is off by default: in the benchmark the listings cost more context than
+they saved in searching. To turn it on:
+
+```toml
+[map]
+layout = true
+```
+
+What is detected, from the files at each repo's root:
+
+| Found | Stack | Build and test |
+|---|---|---|
+| `Cargo.toml` | Rust | `cargo build`, `cargo test` |
+| `pyproject.toml` | Python | `uv` or, with `poetry.lock`, `poetry` |
+| `package.json` | TypeScript or JavaScript | its `build` and `test` scripts, through the package manager its lockfile names |
+| `build.gradle(.kts)`, `settings.gradle(.kts)` | Java, or Kotlin if `.kt` files outnumber `.java` | `./gradlew build`, `./gradlew test` (plain `gradle` without the wrapper) |
+| `pom.xml` | Java or Kotlin | `./mvnw package`, `./mvnw test` (plain `mvn` without the wrapper) |
+| `CMakeLists.txt` | C++ | `cmake`, `ctest` |
+| `Taskfile.yml` with a `build` or `test` task | as above | `task build`, `task test`, in place of the language's default |
+| mostly `*.tf` files | Terraform | none |
+| mostly YAML, with a `Chart.yaml` or a `kustomization.yaml` | Helm, Kubernetes | none |
+
+Infrastructure is named beside a build file's stack only when its files
+outnumber the source files, so a chart folder inside a service does not make
+the service Helm. With no build file at the root, the stack is whatever makes
+up at least a tenth of the repo's source, Terraform and (where there are
+charts or kustomizations) YAML files.
+
+Detected stack, description and commands can be overridden per repo:
+
+```toml
+[repos.backend]
+url = "git@github.com:acme/backend.git"
+branch = "develop"
+description = "Order API"
+build = "make build"
+test = "make test"
+check = "make lint"
+```
+
+## Which commands get used
+
+Every run of monolit inside a workspace adds a line to `.monolit/usage.jsonl`:
+the command, the names of the options it was given, who ran it and whether it
+succeeded. No value is kept: not a repo's name, a search term or a path. The
+file stays on this machine. `monolit usage` reads it back, most used first:
+
+```
+9 runs, the first 9 days ago
+command       agent  terminal  hook  timer  other  failed  last           with
+sync          1      2         -     -      -      1       2 hours ago    --rebase 1, <repos> 2
+hook verify   -      -         2     -      -      1       5 minutes ago
+feature pr    -      -         -     -      1      -       1 minute ago   --help 1
+refs          -      1         -     -      -      -       9 days ago
+
+never run in that time: help, init, add, next, guard, snapshot, ...
+```
+
+- **Who ran it.** `agent`: a shell Claude Code runs commands in (it sets
+  `CLAUDECODE`), which includes a command typed after `!` in its prompt.
+  `hook`: what monolit's own hooks run. `timer`: the scheduled sync.
+  `terminal`: a person at a terminal. `other`: anything else, such as a script
+  or another tool's agent.
+- **`failed`** counts runs that exited non-zero. For `artifact check`, `guard`
+  or an after-turn hook that means it had something to report.
+- **`with`** counts what was given that could have been left out: a flag, or
+  `<repos>` where a `sync` named its repos. `--help` is counted under the
+  command it asked about, and `help` is `monolit --help` itself.
+- **Not recorded:** the two things a hook runs before every tool call, a
+  command line that did not parse, and anything run outside a workspace.
+- The record is cut to its newer half when it passes 4 MB.
+
+The last line is the one to act on: a command no agent and no person has run
+in weeks is a candidate for removal. `--days N` counts only the last N days.
+
+## Developing
+
+```sh
+cargo test
+cargo clippy --all-targets -- -D warnings
+fixtures/make.sh /tmp/play      # fixture upstream repos to experiment against
+uv run docs/demos.py            # record the README's GIFs again, from the release build
+```
+
+Tests run the real binary against four small fixture repos, and against
+`tests/fake_gh.py` in place of `gh`.
+
+`bench/run.py` measures what the map saves by putting the same questions to
+headless Claude Code in a plain and a mapped copy of a workspace. Every run
+spends tokens on your account; see the script's header for usage.
+
+`bench/score_seams.py <workspace>` scores `deps --seams` against the git
+history of the workspace's repos. It spends nothing; its `--show` prints commit
+subjects and file names, so mind where the output of a private workspace goes.
+
+The GIFs in the README are recordings, not drawings: `docs/demos.py` builds a
+workspace from the fixtures, runs each command shown with
+`target/release/monolit`, and draws what it printed. Record them again when the
+output of a command they show changes. The diagrams are hand-written SVG in
+`docs/images/`.
+
+## Roadmap
+
+Next:
+
+1. **Local linking for JavaScript and C++**, and a lasting `monolit link` for
+   Python. Today Python consumers are linked only while `monolit test` runs.
+
+Later:
+
+- Narrowing `monolit test` to the crates touched, and their dependents, inside a
+  Cargo workspace.
+- Moving a git pin once the producer's pull request has merged.
+- Being told when a pull request merges, rather than asking with
+  `feature status`.
+- Scheduled sync on Linux.
+- `unit branch <name>`: cutting a branch from a unit's patch, once there is an
+  answer for units that share files.
+- `check --audit`: listing pushed commits whose local check passed and whose
+  CI then failed on a lint, format or type job, as evidence that a check is
+  missing something. It needs pushed work to compare against.

@@ -1,7 +1,8 @@
 # monolit
 
 A Rust CLI that makes a directory of ordinary git clones workable as one
-workspace. `README.md` describes every command and holds the roadmap; read its
+workspace. `README.md` is the front page: pictures first, little text.
+`docs/reference.md` describes every command and holds the roadmap; read its
 Roadmap section before starting new work.
 
 `OPINIONS.md` is a frank assessment of whether the project is worth building,
@@ -19,8 +20,9 @@ hold.
 - Test: `cargo test` (unit tests, plus end-to-end tests that run the real binary against fixture repos)
 - Lint: `cargo clippy --all-targets -- -D warnings`
 - Format: `cargo fmt`
-- Python in `bench/` and `tests/fake_gh.py`: `uvx ruff check <file>` and `uvx ruff format <file>`
+- Python in `bench/`, `docs/demos.py` and `tests/fake_gh.py`: `uvx ruff check <file>` and `uvx ruff format <file>`
 - Install the built tool: `cargo install --path .`
+- Record the README's GIFs again: `cargo build --release && uv run docs/demos.py`
 
 If `cargo` is not found, run `source "$HOME/.cargo/env"` first.
 
@@ -43,11 +45,15 @@ If `cargo` is not found, run `source "$HOME/.cargo/env"` first.
 - `src/snapshot.rs`, `src/unit.rs` `snapshot ...` and `unit ...`: copies of uncommitted work, and the log built on them
 - `src/status.rs`, `src/next.rs` `status` and `next`: what each clone needs attention for, and what to do about it
 - `src/mode.rs` `mode`: prototype and production, and the hook that refuses new branches in prototype
+- `src/hold.rs` `hold` and `release`: keeping the checks off a repo while its files are being changed
+- `src/quiet.rs` whether an automatic sync may move checkouts
 - `src/guard.rs` `guard`: words that must not get into a managed repo
 - `src/ide.rs` IntelliJ's git roots
 - `src/links.rs`, `src/artifact.rs` `deps`, `link`, `unlink`, `artifact ...`
+- `src/text.rs` how output is laid out and worded: tables, counts, lists cut short
 - `fixtures/` four small repos the tests clone; `tests/fake_gh.py` stands in for `gh`
 - `bench/` measures the map with headless Claude Code runs; `bench/score_seams.py` scores the seams against git history, and spends no tokens
+- `docs/reference.md` every command and the roadmap; `docs/images/` the README's diagrams and GIFs; `docs/demos.py` records the GIFs
 
 ## Rules of the design
 
@@ -65,6 +71,11 @@ If `cargo` is not found, run `source "$HOME/.cargo/env"` first.
 - Search tools skip git-ignored directories. Any new code that git-ignores a
   clone must go through `manifest::ignore_clones`, which also writes `.ignore`.
 - Tests assert on exact output text; when wording changes, update them together.
+- The README's GIFs show real output of the fixtures. When the output of a
+  command they show changes, record them again. The repo is public: a recording
+  shows the fixtures and nothing else.
+- Comments say what the code cannot: a reason, a hazard, a format, a unit. One
+  that restates a name or the code below it is left out.
 - The generated `CLAUDE.md` block is in every turn's context. It holds the table
   (repo, stack, what it is), the connections and four lines; a test caps its
   size. Put new guidance in a command's own output or in `monolit --help`

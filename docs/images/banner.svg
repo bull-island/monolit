@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 340" role="img" aria-labelledby="t d">
+  <title id="t">monolit</title>
+  <desc id="d">Many repos, one workspace. Four git repositories, backend, frontend, py-client and shared-lib, held together in one folder.</desc>
+  <defs>
+    <linearGradient id="ink" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="436" y2="0" spreadMethod="reflect">
+      <stop offset="0" stop-color="#5eead4"/>
+      <stop offset="0.55" stop-color="#818cf8"/>
+      <stop offset="1" stop-color="#f0abfc"/>
+      <animateTransform attributeName="gradientTransform" type="translate" from="0 0" to="872 0" dur="16s" repeatCount="indefinite"/>
+    </linearGradient>
+    <linearGradient id="edge" gradientUnits="userSpaceOnUse" x1="824" y1="130" x2="946" y2="220">
+      <stop offset="0" stop-color="#5eead4"/>
+      <stop offset="1" stop-color="#818cf8"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.78" cy="0.5" r="0.55">
+      <stop offset="0" stop-color="#818cf8" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#818cf8" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#232b4d"/>
+    </pattern>
+    <clipPath id="card"><rect width="1200" height="340" rx="18"/></clipPath>
+  </defs>
+  <style>
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .letter { fill: none; stroke: url(#ink); stroke-width: 13; stroke-linecap: round; stroke-linejoin: round; }
+    .tile { fill: #111832; stroke: #2c3663; stroke-width: 1.5; }
+    .name { fill: #e6e9f5; font-size: 17px; }
+    .lang { fill: #8b93b8; font-size: 13px; }
+    .wire { fill: none; stroke: url(#edge); stroke-width: 2; }
+    .copy { stroke-dasharray: 5 6; opacity: 0.75; }
+    .pulse { animation: pulse 3.2s ease-in-out infinite; }
+    @keyframes pulse { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
+    @media (prefers-reduced-motion: reduce) { .pulse { animation: none; } .runner { display: none; } }
+  </style>
+
+  <g clip-path="url(#card)">
+    <rect width="1200" height="340" fill="#0b1021"/>
+    <rect width="1200" height="340" fill="url(#dots)"/>
+    <rect width="1200" height="340" fill="url(#glow)"/>
+  </g>
+  <rect x="0.75" y="0.75" width="1198.5" height="338.5" rx="18" fill="none" stroke="#232b4d" stroke-width="1.5"/>
+
+  <g transform="translate(72 172) scale(1.22)">
+    <path class="letter" d="M0 0V-48M0-28A20 20 0 0 1 40-28V0M40-28A20 20 0 0 1 80-28V0"/>
+    <circle class="letter" cx="133" cy="-24" r="24"/>
+    <path class="letter" d="M186 0V-48M186-24A24 24 0 0 1 234-24V0"/>
+    <circle class="letter" cx="287" cy="-24" r="24"/>
+    <path class="letter" d="M340 0V-84"/>
+    <path class="letter" d="M369 0V-48"/>
+    <circle cx="369" cy="-75" r="8.5" fill="url(#ink)"/>
+    <path class="letter" d="M412-78V-18A18 18 0 0 0 430 0M396-48H432"/>
+  </g>
+
+  <text class="sans" x="72" y="236" fill="#e6e9f5" font-size="30" font-weight="600">Many repos. One workspace.</text>
+  <text class="sans" x="72" y="270" fill="#8b93b8" font-size="18">Ordinary git clones, side by side, and a code map for your coding agent.</text>
+
+  <g class="mono">
+    <rect x="716" y="44" width="424" height="252" rx="14" fill="#0b1021" fill-opacity="0.6" stroke="#2c3663" stroke-width="1.5" stroke-dasharray="6 7"/>
+    <text x="734" y="72" fill="#5eead4" font-size="14">~/work</text>
+
+    <path id="uses" class="wire" d="M824 162V204"/>
+    <path id="spec-a" class="wire copy" d="M910 130H946"/>
+    <path id="spec-b" class="wire copy" d="M910 148L946 220"/>
+
+    <rect class="tile" x="738" y="98" width="172" height="64" rx="10"/>
+    <circle cx="758" cy="122" r="5" fill="#fdba74"/>
+    <text class="name" x="772" y="128">backend</text>
+    <text class="lang" x="758" y="148">Rust</text>
+
+    <rect class="tile" x="946" y="98" width="172" height="64" rx="10"/>
+    <circle cx="966" cy="122" r="5" fill="#7dd3fc"/>
+    <text class="name" x="980" y="128">frontend</text>
+    <text class="lang" x="966" y="148">TypeScript</text>
+
+    <rect class="tile" x="738" y="204" width="172" height="64" rx="10"/>
+    <circle cx="758" cy="228" r="5" fill="#fdba74"/>
+    <text class="name" x="772" y="234">shared-lib</text>
+    <text class="lang" x="758" y="254">Rust</text>
+
+    <rect class="tile" x="946" y="204" width="172" height="64" rx="10"/>
+    <circle cx="966" cy="228" r="5" fill="#fde68a"/>
+    <text class="name" x="980" y="234">py-client</text>
+    <text class="lang" x="966" y="254">Python</text>
+
+    <g class="runner" fill="#e6e9f5" opacity="0">
+      <set attributeName="opacity" to="1"/>
+      <circle r="3.5"><animateMotion dur="2.4s" repeatCount="indefinite"><mpath href="#uses"/></animateMotion></circle>
+      <circle r="3"><animateMotion dur="3s" repeatCount="indefinite"><mpath href="#spec-a"/></animateMotion></circle>
+      <circle r="3"><animateMotion dur="3.6s" repeatCount="indefinite"><mpath href="#spec-b"/></animateMotion></circle>
+    </g>
+    <circle class="pulse" cx="1118" cy="66" r="4" fill="#86efac"/>
+    <text x="1106" y="71" fill="#8b93b8" font-size="12" text-anchor="end">in sync</text>
+  </g>
+</svg>

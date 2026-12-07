@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 520" role="img" aria-labelledby="t d">
+  <title id="t">What a monolit workspace is</title>
+  <desc id="d">On the left, four ordinary git clones that monolit never writes into. monolit sync reads them and keeps five things beside them at the top level: monolit.toml, which repos belong; monolit.lock, the commit each was synced at; and a code map in three layers: an index in CLAUDE.md that is always in an agent's context, a map per repo in .claude/rules that loads when work starts there, and a symbol index in .monolit that is asked on demand.</desc>
+  <defs>
+    <linearGradient id="flow" gradientUnits="userSpaceOnUse" x1="440" y1="0" x2="640" y2="0">
+      <stop offset="0" stop-color="#5eead4"/>
+      <stop offset="1" stop-color="#818cf8"/>
+    </linearGradient>
+    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#1b2240"/>
+    </pattern>
+    <clipPath id="card"><rect width="1200" height="520" rx="18"/></clipPath>
+    <marker id="tip" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M1 1L9 5L1 9" fill="none" stroke="#818cf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+  <style>
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .head { fill: #e6e9f5; font-size: 21px; font-weight: 600; }
+    .sub { fill: #8b93b8; font-size: 16px; }
+    .tile { fill: #111832; stroke: #2c3663; stroke-width: 1.5; }
+    .file { fill: #e6e9f5; font-size: 16px; }
+    .what { fill: #aab1d3; font-size: 15.5px; }
+    .when { font-size: 13.5px; font-weight: 600; letter-spacing: 0.04em; }
+    .stream { fill: none; stroke: url(#flow); stroke-width: 2.5; stroke-linecap: round; stroke-dasharray: 2 12;
+              animation: stream 1.2s linear infinite; }
+    @keyframes stream { to { stroke-dashoffset: -14; } }
+    @media (prefers-reduced-motion: reduce) { .stream { animation: none; } }
+  </style>
+
+  <g clip-path="url(#card)">
+    <rect width="1200" height="520" fill="#0b1021"/>
+    <rect width="1200" height="520" fill="url(#dots)"/>
+  </g>
+  <rect x="0.75" y="0.75" width="1198.5" height="518.5" rx="18" fill="none" stroke="#232b4d" stroke-width="1.5"/>
+
+  <text class="sans head" x="56" y="70">Your repos stay as they are</text>
+  <text class="sans sub" x="56" y="96">Real clones: own remotes, branches, pull requests.</text>
+
+  <g class="mono">
+    <text x="56" y="140" fill="#5eead4" font-size="14">~/work/</text>
+    <g>
+      <rect class="tile" x="56" y="156" width="384" height="58" rx="10"/>
+      <circle cx="82" cy="185" r="5" fill="#fdba74"/>
+      <text class="file" x="98" y="191">backend/</text>
+      <text x="420" y="190" fill="#8b93b8" font-size="14.5" text-anchor="end">Rust</text>
+    </g>
+    <g>
+      <rect class="tile" x="56" y="226" width="384" height="58" rx="10"/>
+      <circle cx="82" cy="255" r="5" fill="#7dd3fc"/>
+      <text class="file" x="98" y="261">frontend/</text>
+      <text x="420" y="260" fill="#8b93b8" font-size="14.5" text-anchor="end">TypeScript</text>
+    </g>
+    <g>
+      <rect class="tile" x="56" y="296" width="384" height="58" rx="10"/>
+      <circle cx="82" cy="325" r="5" fill="#fde68a"/>
+      <text class="file" x="98" y="331">py-client/</text>
+      <text x="420" y="330" fill="#8b93b8" font-size="14.5" text-anchor="end">Python</text>
+    </g>
+    <g>
+      <rect class="tile" x="56" y="366" width="384" height="58" rx="10"/>
+      <circle cx="82" cy="395" r="5" fill="#fdba74"/>
+      <text class="file" x="98" y="401">shared-lib/</text>
+      <text x="420" y="400" fill="#8b93b8" font-size="14.5" text-anchor="end">Rust</text>
+    </g>
+  </g>
+  <text class="sans sub" x="56" y="462">Nothing is added to them. No history is rewritten.</text>
+
+  <path d="M456 290H618" fill="none" stroke="#2c3663" stroke-width="2.5" stroke-linecap="round" marker-end="url(#tip)"/>
+  <path class="stream" d="M456 290H612"/>
+  <text class="mono" x="540" y="270" fill="#5eead4" font-size="16" text-anchor="middle">monolit sync</text>
+  <text class="sans" x="540" y="316" fill="#8b93b8" font-size="14" text-anchor="middle">fetch · fast-forward</text>
+  <text class="sans" x="540" y="334" fill="#8b93b8" font-size="14" text-anchor="middle">what is safe · map</text>
+
+  <text class="sans head" x="640" y="70">What monolit keeps beside them</text>
+  <text class="sans sub" x="640" y="96">Top-level files only. Same lock, same map, on any machine.</text>
+
+  <g>
+    <rect class="tile" x="640" y="120" width="504" height="52" rx="10"/>
+    <text class="mono file" x="660" y="152">monolit.toml</text>
+    <text class="sans what" x="822" y="152">which repos belong</text>
+
+    <rect class="tile" x="640" y="182" width="504" height="52" rx="10"/>
+    <text class="mono file" x="660" y="214">monolit.lock</text>
+    <text class="sans what" x="822" y="214">the commit each was synced at</text>
+  </g>
+
+  <text class="sans" x="640" y="266" fill="#8b93b8" font-size="13" font-weight="600" letter-spacing="0.08em">THE CODE MAP, IN THREE LAYERS</text>
+
+  <g>
+    <rect class="tile" x="640" y="280" width="504" height="62" rx="10"/>
+    <rect x="640" y="280" width="5" height="62" rx="2.5" fill="#5eead4"/>
+    <text class="mono file" x="660" y="306">CLAUDE.md</text>
+    <text class="sans what" x="822" y="306">a row per repo, and how they connect</text>
+    <text class="sans when" x="660" y="329" fill="#5eead4">ALWAYS IN CONTEXT, SO IT IS SMALL</text>
+
+    <rect class="tile" x="640" y="352" width="504" height="62" rx="10"/>
+    <rect x="640" y="352" width="5" height="62" rx="2.5" fill="#818cf8"/>
+    <text class="mono file" x="660" y="378">.claude/rules/</text>
+    <text class="sans what" x="822" y="378">each repo's stack, commands, connections</text>
+    <text class="sans when" x="660" y="401" fill="#a5b4fc">LOADED WHEN WORK STARTS IN THAT REPO</text>
+
+    <rect class="tile" x="640" y="424" width="504" height="62" rx="10"/>
+    <rect x="640" y="424" width="5" height="62" rx="2.5" fill="#f0abfc"/>
+    <text class="mono file" x="660" y="450">.monolit/</text>
+    <text class="sans what" x="822" y="450">every definition, import and base type</text>
+    <text class="sans when" x="660" y="473" fill="#f0abfc">ASKED ON DEMAND: find · deps --seams</text>
+  </g>
+</svg>

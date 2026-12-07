@@ -52,6 +52,21 @@ A session doing this keeps to three rules:
   repo goes into it: not into this file, a commit message or an issue. Where an
   entry asks for a report, it says exactly what the report may hold.
 
+## 2026-12-07
+
+### Changed
+
+- **The README is a front page.** It holds diagrams and short recordings of
+  real runs against the fixture repos. Everything it used to say after Install,
+  every command and the roadmap included, is now `docs/reference.md`,
+  unchanged.
+- **No command changed.** The source lost most of its comments and a few
+  repeated helpers. Every `--help` page reads as it did.
+
+### After updating
+
+Nothing beyond the steps above.
+
 ## 2026-12-06, later
 
 ### Changed
