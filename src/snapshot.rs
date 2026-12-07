@@ -1,14 +1,9 @@
 //! `monolit snapshot`: copies of uncommitted work, kept outside the repos.
 //!
-//! Work that exists only as uncommitted changes is one bad command away from
-//! being lost. A snapshot is three files under
-//! `.monolit/snapshots/<repo>/<UTC timestamp>/`:
-//!
-//! - `base`: the commit and branch the work sits on, and a digest of the rest;
-//! - `tracked.patch`: `git diff --binary HEAD`, staged and unstaged together;
-//! - `untracked.tar`: the untracked files that are not git-ignored.
-//!
-//! Nothing is written into a clone to make one: no stash, no ref, no object.
+//! A snapshot is a directory, `.monolit/snapshots/<repo>/<UTC timestamp>/`, with `base` (the commit
+//! and branch the work sits on, and a digest of the rest), `tracked.patch` (`git diff --binary
+//! HEAD`) and `untracked.tar` (the untracked files that are not git-ignored). Nothing is written
+//! into a clone to make one: no stash, no ref, no object.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -22,9 +17,8 @@ use anyhow::{Context, Result, bail};
 use crate::git::{self, git, git_bytes};
 use crate::hook::quote;
 use crate::manifest::{SnapshotSpec, Workspace};
-use crate::sync::print_table;
+use crate::text::print_table;
 
-/// Where snapshots live, relative to the workspace root.
 pub const DIR: &str = ".monolit/snapshots";
 const BASE: &str = "base";
 const PATCH: &str = "tracked.patch";
@@ -33,7 +27,6 @@ const TAR: &str = "untracked.tar";
 const FILES: &str = "files";
 /// Untracked files too large to copy every time something changes, by name.
 const LEFT_OUT: &str = "left-out";
-/// Stands for a repo's most recent snapshot wherever an id is asked for.
 const LATEST: &str = "latest";
 
 /// The flags that make a patch mean the same whatever the user's git configuration.
@@ -51,7 +44,6 @@ const DIFF_FLAGS: [&str; 11] = [
     "--dst-prefix=b/",
 ];
 
-/// What a snapshot run found in one repo.
 pub struct State {
     pub repo: String,
     /// `HEAD` when the run looked.
@@ -75,7 +67,6 @@ pub enum Outcome {
     Failed(String),
 }
 
-/// A snapshot on disk.
 pub struct Snapshot {
     pub id: String,
     pub dir: PathBuf,
@@ -93,7 +84,7 @@ impl Snapshot {
         self.dir.join(TAR)
     }
 
-    /// The paths the snapshot covers: those changed from its commit, and those untracked.
+    /// Those changed from its commit, and those untracked.
     pub fn files(&self) -> (Vec<String>, Vec<String>) {
         let listing = fs::read_to_string(self.dir.join(FILES)).unwrap_or_default();
         let of = |mark: &str| {
@@ -106,7 +97,6 @@ impl Snapshot {
         (of("M "), of("? "))
     }
 
-    /// Identifies the work the snapshot holds; see `digest`.
     pub fn digest(&self) -> &str {
         &self.digest
     }
@@ -119,8 +109,6 @@ impl Snapshot {
             .sum()
     }
 }
-
-// ---- Time, without a date library ----
 
 /// Seconds since 1970, or what a test says they are.
 pub fn now() -> u64 {
@@ -173,7 +161,6 @@ pub fn readable(epoch: u64) -> String {
     )
 }
 
-/// The moment a snapshot id names, in seconds since 1970.
 pub fn epoch_of(id: &str) -> Option<u64> {
     let digits = |range: std::ops::Range<usize>| id.get(range)?.parse::<i64>().ok();
     if id.as_bytes().get(8) != Some(&b'T') || id.as_bytes().get(15) != Some(&b'Z') {
@@ -210,8 +197,6 @@ fn size(bytes: u64) -> String {
         _ => format!("{:.1} MB", bytes as f64 / 1e6),
     }
 }
-
-// ---- Reading what is on disk ----
 
 fn repo_dir(ws: &Workspace, repo: &str) -> PathBuf {
     ws.root.join(DIR).join(repo)
@@ -250,9 +235,8 @@ pub fn latest(ws: &Workspace, repo: &str) -> Option<Snapshot> {
     of_repo(ws, repo).pop()
 }
 
-/// The snapshot `id` names, where `latest` is the most recent one.
 pub fn open(ws: &Workspace, repo: &str, id: &str) -> Result<Snapshot> {
-    require_repo(ws, repo)?;
+    ws.require(repo)?;
     let found = if id == LATEST {
         latest(ws, repo)
     } else {
@@ -262,15 +246,6 @@ pub fn open(ws: &Workspace, repo: &str, id: &str) -> Result<Snapshot> {
         format!("{repo} has no snapshot {id}; `monolit snapshot list {repo}` shows what it has")
     })
 }
-
-fn require_repo(ws: &Workspace, repo: &str) -> Result<()> {
-    if !ws.manifest.repos.contains_key(repo) {
-        bail!("{repo} is not a repo in this workspace");
-    }
-    Ok(())
-}
-
-// ---- Taking snapshots ----
 
 /// Whatever the top-level `.gitignore` says, nothing under here can be committed
 /// to the workspace repo without forcing it.
@@ -283,9 +258,8 @@ pub fn keep_out_of_git(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Snapshot every repo with uncommitted or untracked work, then drop the
-/// snapshots that have aged out, keeping every id in `keep`. One repo failing
-/// does not stop the others.
+/// Snapshots that have aged out are dropped, except the ids in `keep`. One repo failing does not
+/// stop the others.
 pub fn take(ws: &Workspace, keep: &BTreeSet<(String, String)>) -> Result<Vec<State>> {
     keep_out_of_git(&ws.root.join(DIR))?;
     let now = now();
@@ -308,12 +282,10 @@ pub fn take(ws: &Workspace, keep: &BTreeSet<(String, String)>) -> Result<Vec<Sta
     Ok(states)
 }
 
-/// A repo's uncommitted work, as read from its working tree.
 struct Work {
     commit: String,
     branch: String,
     patch: Vec<u8>,
-    /// Tracked paths that differ from `HEAD`.
     changed: Vec<String>,
     /// Untracked paths that would be archived, and those too large to be.
     untracked: Vec<String>,
@@ -337,7 +309,7 @@ impl Work {
     }
 }
 
-/// Read a repo's uncommitted work. Nothing is written anywhere.
+/// Reads a repo's uncommitted work. Nothing is written anywhere.
 fn gather(ws: &Workspace, dir: &Path) -> Result<Work> {
     let commit = git(dir, &["rev-parse", "HEAD"])?;
     let branch = git::current_branch(dir).unwrap_or_else(|| "(detached)".to_string());
@@ -369,8 +341,8 @@ fn gather(ws: &Workspace, dir: &Path) -> Result<Work> {
     })
 }
 
-/// A repo's `HEAD`, and the digest a snapshot of its uncommitted work would
-/// have now; `None` when it has none. Nothing is written to find out.
+/// A repo's `HEAD`, and the digest a snapshot of its uncommitted work would have now; `None` when
+/// it has none.
 pub fn current(ws: &Workspace, repo: &str) -> Result<(String, Option<String>)> {
     let dir = ws.root.join(repo);
     let work = gather(ws, &dir)?;
@@ -464,16 +436,7 @@ fn digest(
     untracked: &[String],
     left_out: &[String],
 ) -> Result<String> {
-    let mut child = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["hash-object", "--stdin"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .context("failed to run git hash-object")?;
-    {
-        let mut input = child.stdin.take().context("git hash-object has no stdin")?;
+    git::hash(dir, |input| {
         write!(input, "{commit}\n{branch}\n{}\n", patch.len())?;
         input.write_all(patch)?;
         for path in untracked {
@@ -498,16 +461,12 @@ fn digest(
             let length = fs::metadata(dir.join(path)).map_or(0, |meta| meta.len());
             write!(input, "\nleft out {path}\0{length}")?;
         }
-    }
-    let output = child.wait_with_output()?;
-    if !output.status.success() {
-        bail!("git hash-object failed");
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        Ok(())
+    })
 }
 
-/// Archive `paths` of `dir`. Each is given as `./path`, so a name that starts
-/// with `-` or `@` is never read as an option or an archive to include.
+/// Each path is given as `./path`, so a name that starts with `-` or `@` is never read as an option
+/// or an archive to include.
 fn write_tar(dir: &Path, paths: &[String], tar: &Path) -> Result<()> {
     let mut child = Command::new("tar")
         // Keeps macOS from adding `._` entries for extended attributes.
@@ -537,7 +496,6 @@ fn write_tar(dir: &Path, paths: &[String], tar: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Unpack a snapshot's untracked files into `into`, if it has any.
 pub fn unpack(snapshot: &Snapshot, into: &Path) -> Result<()> {
     if !snapshot.tar().exists() {
         return Ok(());
@@ -559,7 +517,7 @@ pub fn unpack(snapshot: &Snapshot, into: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Apply a snapshot's patch to the files in `dir`, which need not be a repository.
+/// `dir` need not be a repository.
 pub fn apply(snapshot: &Snapshot, dir: &Path, check_only: bool) -> Result<()> {
     if fs::metadata(snapshot.patch()).map_or(0, |meta| meta.len()) == 0 {
         return Ok(());
@@ -574,9 +532,8 @@ pub fn apply(snapshot: &Snapshot, dir: &Path, check_only: bool) -> Result<()> {
     git(dir, &args).map(drop)
 }
 
-/// Keep every snapshot from the last `keep_all_hours`, then the last of each
-/// day for `keep_days`. The latest always stays, however old: a tree that has
-/// not changed for a month is still only held there.
+/// Keeps every snapshot from the last `keep_all_hours`, then the last of each day for `keep_days`.
+/// The latest always stays, however old.
 fn prune(ws: &Workspace, repo: &str, now: u64, keep: &BTreeSet<(String, String)>) -> Result<()> {
     let SnapshotSpec {
         keep_all_hours,
@@ -600,8 +557,6 @@ fn prune(ws: &Workspace, repo: &str, now: u64, keep: &BTreeSet<(String, String)>
     }
     Ok(())
 }
-
-// ---- Commands ----
 
 fn describe(outcome: &Outcome, snapshot: Option<&str>) -> [String; 2] {
     let id = snapshot.unwrap_or("-").to_string();
@@ -632,7 +587,7 @@ fn failed(states: &[State]) -> bool {
         .any(|state| matches!(state.outcome, Outcome::Failed(_)))
 }
 
-/// `monolit snapshot`. Returns whether every repo could be snapshotted.
+/// Whether every repo could be snapshotted.
 pub fn snapshot(ws: &Workspace, keep: &BTreeSet<(String, String)>) -> Result<bool> {
     let states = take(ws, keep)?;
     let rows: Vec<[String; 3]> = states
@@ -655,7 +610,7 @@ pub fn snapshot(ws: &Workspace, keep: &BTreeSet<(String, String)>) -> Result<boo
     Ok(!failed(&states))
 }
 
-/// One line for the log of a scheduled run. Returns whether every repo could be snapshotted.
+/// One line for the log of a scheduled run. Whether every repo could be snapshotted.
 pub fn scheduled(ws: &Workspace, keep: &BTreeSet<(String, String)>) -> Result<bool> {
     let states = take(ws, keep)?;
     let count =
@@ -671,10 +626,9 @@ pub fn scheduled(ws: &Workspace, keep: &BTreeSet<(String, String)>) -> Result<bo
     Ok(!failed(&states))
 }
 
-/// `monolit snapshot list [repo]`.
 pub fn list(ws: &Workspace, repo: Option<&str>) -> Result<()> {
     if let Some(repo) = repo {
-        require_repo(ws, repo)?;
+        ws.require(repo)?;
     }
     let mut rows = Vec::new();
     for name in ws.manifest.repos.keys() {
@@ -706,7 +660,6 @@ pub fn list(ws: &Workspace, repo: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// `monolit snapshot show <repo> <id>`: the patch on stdout, so it can be piped.
 pub fn show(ws: &Workspace, repo: &str, id: &str) -> Result<()> {
     let snapshot = open(ws, repo, id)?;
     let patch = fs::read(snapshot.patch()).unwrap_or_default();
@@ -722,9 +675,8 @@ pub fn show(ws: &Workspace, repo: &str, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// `monolit snapshot restore <repo> <id>`. Returns whether the work was put back.
-/// Only a clean tree at the snapshot's own commit is restored into; anything
-/// else gets the commands to do it by hand, and is left exactly as it was.
+/// Whether the work was put back. Only a clean tree at the snapshot's own commit is restored into;
+/// anything else gets the commands to do it by hand, and is left exactly as it was.
 pub fn restore(ws: &Workspace, repo: &str, id: &str) -> Result<bool> {
     let snapshot = open(ws, repo, id)?;
     let dir = ws.root.join(repo);

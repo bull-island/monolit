@@ -44,7 +44,6 @@ impl PullRequest {
         self.state == "MERGED"
     }
 
-    /// Where the pull request is in its life: draft, open, merged or closed.
     pub fn stage(&self) -> &'static str {
         match self.state.as_str() {
             "MERGED" => "merged",
@@ -144,7 +143,6 @@ pub fn mark_ready(dir: &Path, number: u64) -> Result<()> {
     gh(dir, &["pr", "ready", &number.to_string()], None).map(drop)
 }
 
-/// Run `gh` inside a clone, optionally feeding it `stdin`, and return its stdout.
 fn gh(dir: &Path, args: &[&str], stdin: Option<&str>) -> Result<String> {
     let mut child = Command::new("gh")
         .current_dir(dir)

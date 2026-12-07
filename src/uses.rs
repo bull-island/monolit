@@ -1,11 +1,8 @@
-//! What a source file takes from outside itself: the names it imports, the
-//! paths into other modules it writes out in place, and the types of its own
-//! that implement or extend a type from elsewhere. Read from the same parse as
-//! the definitions.
+//! What a source file takes from outside itself: the names it imports, the paths into other modules
+//! it writes out in place, and the types of its own that implement or extend a type from elsewhere.
 //!
-//! This is the raw material of `monolit deps --seams`. It is kept per file and
-//! knows nothing of repos: whether `tokio::io::AsyncRead` crosses a boundary
-//! is settled later, against what each repo publishes.
+//! Kept per file, knowing nothing of repos: whether `tokio::io::AsyncRead` crosses a boundary is
+//! settled later, against what each repo publishes.
 
 use std::collections::BTreeMap;
 
@@ -21,7 +18,6 @@ pub struct Use {
     pub from: String,
     /// The name taken from there: `*` for all of them, empty for the module itself.
     pub name: String,
-    /// Where the file first does so.
     pub line: usize,
 }
 
@@ -36,9 +32,8 @@ pub struct Extends {
     pub line: usize,
 }
 
-/// Everything `root` takes from other modules. Imports are read first, so that
-/// a name used further down is known by where it came from, whatever the file
-/// calls it.
+/// Imports are read first, so that a name used further down is known by where it came from,
+/// whatever the file calls it.
 pub fn collect(lang: Lang, root: Node, source: &[u8]) -> (Vec<Use>, Vec<Extends>) {
     let mut collector = Collector {
         source,
@@ -70,9 +65,8 @@ pub fn collect(lang: Lang, root: Node, source: &[u8]) -> (Vec<Use>, Vec<Extends>
     (uses, collector.extends)
 }
 
-/// Visit every node under `root`, parents first. `visit` says whether to go
-/// on into the node's children. A loop, not recursion: generated code nests
-/// deeper than a stack allows.
+/// Parents first; `visit` says whether to go on into a node's children. A loop, not recursion:
+/// generated code nests deeper than a stack allows.
 fn walk<'tree>(root: Node<'tree>, mut visit: impl FnMut(Node<'tree>) -> bool) {
     let mut cursor = root.walk();
     loop {
@@ -134,8 +128,6 @@ impl<'a> Collector<'a> {
             .get(local)
             .map(|(from, name)| (from.as_str(), name.as_str()))
     }
-
-    // ---- Rust ----
 
     fn rust_import(&mut self, node: Node<'a>) -> bool {
         if node.kind() != "use_declaration" {
@@ -332,8 +324,6 @@ impl<'a> Collector<'a> {
         }
     }
 
-    // ---- Python ----
-
     fn python_import(&mut self, node: Node<'a>) -> bool {
         match node.kind() {
             "import_statement" => {
@@ -467,8 +457,6 @@ impl<'a> Collector<'a> {
         let (last, module) = whole.split_last()?;
         Some((module.join("."), last.to_string()))
     }
-
-    // ---- TypeScript and JavaScript ----
 
     /// The package or path between the quotes of an import, unless it points
     /// inside the package it is written in.

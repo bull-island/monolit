@@ -1,10 +1,7 @@
 //! `monolit mode`: the two ways a workspace is worked in.
 //!
-//! In prototype mode one large change is built across several repos before
-//! any of it is reviewed: one branch per repo, everything uncommitted, and a
-//! log of units so pull requests can be cut later. A second branch or worktree
-//! there only duplicates work, so a `PreToolUse` hook refuses to create one.
-//! It stops the agent's tool calls, not the owner's own terminal.
+//! In prototype mode a second branch or worktree only duplicates work, so a `PreToolUse` hook
+//! refuses to create one. It stops the agent's tool calls, not the owner's own terminal.
 
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -17,7 +14,6 @@ use crate::manifest::{self, Mode, Workspace};
 use crate::map;
 use crate::unit;
 
-/// `monolit mode`: say which mode is on.
 pub fn show(ws: &Workspace) {
     let mode = ws.manifest.workspace.mode;
     println!("{}: {}", mode.name(), mode.rule());
@@ -28,8 +24,6 @@ pub fn show(ws: &Workspace) {
     println!("`monolit mode {}` switches", other.name());
 }
 
-/// `monolit mode <mode>`: write it to the manifest, then bring the generated
-/// instructions and the hooks into line with it.
 pub fn set(ws: &Workspace, name: &str) -> Result<()> {
     let mode = match name {
         "prototype" => Mode::Prototype,
@@ -66,10 +60,8 @@ pub fn set(ws: &Workspace, name: &str) -> Result<()> {
     Ok(())
 }
 
-/// What the `PreToolUse` hook runs, with Claude Code's description of the tool
-/// call on stdin. In prototype mode, a shell command that would create a branch
-/// or worktree in a managed repo is refused: exit status 2 blocks the call and
-/// hands the one line on stderr to Claude.
+/// The `PreToolUse` hook, with Claude Code's description of the tool call on stdin. Exit status 2
+/// blocks the call and hands the line on stderr to Claude.
 pub fn branch_guard(ws: &Workspace) -> Result<ExitCode> {
     if ws.manifest.workspace.mode != Mode::Prototype {
         return Ok(ExitCode::SUCCESS);
@@ -93,8 +85,6 @@ pub fn branch_guard(ws: &Workspace) -> Result<ExitCode> {
     }
 }
 
-/// Why a shell command run in `cwd` must not go ahead in prototype mode, if it
-/// would create a branch or a worktree in a managed repo.
 fn refusal(ws: &Workspace, cwd: &Path, command: &str) -> Option<String> {
     let mut dir = cwd.to_path_buf();
     let separated = command.replace("&&", ";").replace("||", ";");
@@ -206,8 +196,7 @@ fn resolve(base: &Path, target: &str) -> PathBuf {
     resolved
 }
 
-/// The managed repo a directory is inside, if any. The workspace root itself
-/// is the top-level repository, which is the owner's to branch as he likes.
+/// The workspace root itself is the top-level repository, which is the owner's to branch freely.
 fn managed_repo(ws: &Workspace, dir: &Path) -> Option<String> {
     let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let (root, dir) = (real(&ws.root), real(dir));

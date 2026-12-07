@@ -1,10 +1,7 @@
 //! Features: one change that spans several repos.
 //!
-//! A feature is nothing more than a branch of the same name in each repo it
-//! touches, so there is no state to keep in step with git: a branch made in an
-//! IDE counts just as much as one made by `monolit feature start`. The only file
-//! is the brief, `features/<name>.md`, which seeds the pull request descriptions
-//! and holds the notes needed to pick the work back up.
+//! A feature is a branch of the same name in each repo it touches, so there is no state to keep in
+//! step with git. The only file is the brief, `features/<name>.md`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -16,16 +13,14 @@ use crate::forge::{self, PullRequest};
 use crate::git::{self, git};
 use crate::links;
 use crate::manifest::{Mode, Workspace};
-use crate::sync::print_table;
+use crate::text::print_table;
 
 const LINKS_START: &str = "<!-- monolit:links:start -->";
 const LINKS_END: &str = "<!-- monolit:links:end -->";
 
-/// A repo that carries the feature's branch.
 struct Member {
     name: String,
     dir: PathBuf,
-    /// The branch the repo follows, which pull requests target.
     tracked: String,
 }
 
@@ -54,7 +49,6 @@ fn validate_feature(ws: &Workspace, feature: &str) -> Result<()> {
     Ok(())
 }
 
-/// The repos that have the feature's branch.
 fn members(ws: &Workspace, feature: &str) -> Result<Vec<Member>> {
     validate_feature(ws, feature)?;
     let lock = ws.lock()?;
@@ -81,9 +75,6 @@ fn members(ws: &Workspace, feature: &str) -> Result<Vec<Member>> {
     Ok(members)
 }
 
-// ---- start ----
-
-/// Create (or switch to) the feature's branch in each named repo, and write its brief.
 pub fn start(ws: &Workspace, feature: &str, repos: &[String]) -> Result<()> {
     if ws.manifest.workspace.mode == Mode::Prototype {
         bail!(
@@ -99,9 +90,7 @@ pub fn start(ws: &Workspace, feature: &str, repos: &[String]) -> Result<()> {
     let mut targets = Vec::new();
     for repo in repos {
         let name = repo.trim_end_matches('/');
-        if !ws.manifest.repos.contains_key(name) {
-            bail!("{name} is not a repo in this workspace");
-        }
+        ws.require(name)?;
         let dir = ws.root.join(name);
         if !git::is_repo(&dir) {
             bail!("{name} is not cloned yet; run `monolit sync`");
@@ -159,8 +148,6 @@ pub fn start(ws: &Workspace, feature: &str, repos: &[String]) -> Result<()> {
     );
     Ok(())
 }
-
-// ---- the brief ----
 
 fn brief_path(ws: &Workspace, feature: &str) -> PathBuf {
     ws.root.join("features").join(format!("{feature}.md"))
@@ -221,7 +208,6 @@ impl Brief {
         Self { title, sections }
     }
 
-    /// The text of a section, if it has any.
     fn section(&self, name: &str) -> Option<&str> {
         self.sections
             .get(&name.to_lowercase())
@@ -242,15 +228,11 @@ fn strip_comments(text: &str) -> String {
     kept + rest
 }
 
-// ---- pr ----
-
 enum Published {
     Skipped(String),
     Open(PullRequest, &'static str),
 }
 
-/// Push the feature and make sure every repo with commits has an open pull
-/// request, then list all of them in each one's description.
 pub fn pr(
     ws: &Workspace,
     feature: &str,
@@ -317,7 +299,6 @@ pub fn pr(
     Ok(())
 }
 
-/// Push one repo's branch and open its pull request unless one is already open.
 fn publish(
     member: &Member,
     feature: &str,
@@ -381,7 +362,6 @@ fn push(member: &Member, feature: &str, force: bool) -> Result<()> {
     })
 }
 
-/// A new pull request's description: the shared summary, then this repo's own section.
 fn initial_body(summary: &str, repo_section: Option<&str>) -> String {
     match repo_section {
         Some(section) => format!("{summary}\n\n## In this repository\n\n{section}"),
@@ -389,8 +369,7 @@ fn initial_body(summary: &str, repo_section: Option<&str>) -> String {
     }
 }
 
-/// The list of sibling pull requests. A feature in a single repo has nothing to link.
-/// `ordered` means `urls` is the order the pull requests must merge in.
+/// `ordered`: `urls` is the order the pull requests must merge in.
 fn links_block(feature: &str, urls: &[&str], current: &str, ordered: bool) -> String {
     if urls.len() < 2 {
         return String::new();
@@ -425,8 +404,7 @@ fn links_block(feature: &str, urls: &[&str], current: &str, ordered: bool) -> St
     )
 }
 
-/// Put `block` where the previous links block was, or at the end. Everything
-/// else in the description is the author's and is left exactly as it is.
+/// Everything else in the description is the author's and is left exactly as it is.
 fn with_links(body: &str, block: &str) -> String {
     let previous = body
         .find(LINKS_START)
@@ -443,9 +421,6 @@ fn with_links(body: &str, block: &str) -> String {
     }
 }
 
-// ---- status ----
-
-/// Show commits and pull request state for one feature, or for every feature checked out anywhere.
 pub fn status(ws: &Workspace, feature: Option<&str>) -> Result<()> {
     let features = match feature {
         Some(feature) => vec![feature.to_string()],
@@ -523,9 +498,6 @@ fn describe_pr(pr: Option<&PullRequest>) -> String {
     format!("{}  {}", parts.join(", "), pr.url)
 }
 
-// ---- finish ----
-
-/// Delete the feature's branch in every repo where its pull request has merged.
 pub fn finish(ws: &Workspace, feature: &str) -> Result<()> {
     let mut rows = Vec::new();
     for member in members(ws, feature)? {

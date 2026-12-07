@@ -51,7 +51,6 @@ fn monolit(dir: &Path, args: &[&str]) -> String {
     stdout_of(monolit_output(dir, args), &format!("monolit {args:?}"))
 }
 
-/// The line of a sync or status table that describes `repo`.
 fn row<'a>(table: &'a str, repo: &str) -> &'a str {
     table
         .lines()
@@ -74,7 +73,6 @@ struct Fixture {
 }
 
 impl Fixture {
-    /// The upstream repos and an empty directory for the workspace.
     fn new() -> Self {
         let tmp = tempfile::tempdir().unwrap();
         // On macOS the temp dir sits behind a symlink; git reports the real path.
@@ -112,7 +110,6 @@ impl Fixture {
         stdout_of(self.monolit_gh_output(args), &format!("monolit {args:?}"))
     }
 
-    /// The pull requests the stand-in GitHub holds, in the order they were opened.
     fn pull_requests(&self) -> Vec<Value> {
         match fs::read_to_string(&self.gh_state) {
             Ok(state) => serde_json::from_str::<Value>(&state).unwrap()["prs"]
@@ -165,7 +162,6 @@ impl Fixture {
         )
     }
 
-    /// Publish one more upstream repo holding `files`, and add it to the workspace.
     fn add_repo(&self, name: &str, files: &[(&str, &str)]) {
         let work = self.work.join(name);
         for (path, content) in files {
@@ -185,7 +181,6 @@ impl Fixture {
         monolit(&self.ws, &["add", &self.url(name)]);
     }
 
-    /// A workspace with all four repos added and synced.
     fn synced() -> Self {
         let fixture = Self::new();
         monolit(&fixture.ws, &["init"]);
@@ -216,7 +211,6 @@ impl Fixture {
         git(&work, &["rev-parse", "HEAD"])
     }
 
-    /// Start a branch in a workspace clone and commit one change on it.
     fn start_feature(&self, repo: &str, file: &str, content: &str) -> PathBuf {
         let dir = self.clone_dir(repo);
         git(&dir, &["checkout", "--quiet", "-b", "feature"]);
@@ -233,8 +227,6 @@ fn commit(dir: &Path, file: &str, content: &str) {
         &["commit", "--quiet", "--message", &format!("Change {file}")],
     );
 }
-
-// ---- init and add ----
 
 #[test]
 fn init_adopts_clones_that_are_already_there() {
@@ -294,8 +286,6 @@ fn commands_outside_a_workspace_say_how_to_start() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("run `monolit init`"));
 }
-
-// ---- sync ----
 
 #[test]
 fn sync_clones_every_repo_and_locks_its_upstream_commit() {
@@ -652,8 +642,6 @@ files changed on both sides are where a rebase could conflict; this goes by file
     );
 }
 
-// ---- IDE git roots ----
-
 #[test]
 fn intellij_git_roots_follow_the_clones_once_asked_for() {
     let fixture = Fixture::synced();
@@ -793,8 +781,6 @@ fn init_points_out_an_intellij_project_without_touching_it() {
     assert_eq!(fixture.read(".idea/vcs.xml"), "<project version=\"4\" />\n");
 }
 
-// ---- schedule ----
-
 #[test]
 fn a_second_sync_fails_rather_than_overlap_one_in_progress() {
     let fixture = Fixture::synced();
@@ -932,8 +918,6 @@ fn schedule_installs_reports_and_removes_a_launchd_agent() {
     let output = schedule(&fixture, &home, &["remove"]);
     assert!(output.starts_with("no scheduled sync"), "{output}");
 }
-
-// ---- map and find ----
 
 /// Ask for the per-repo listing of files and definitions, which is off by default.
 fn map_with_layout(fixture: &Fixture) -> String {
@@ -1304,8 +1288,6 @@ fn find_sees_local_branches_edits_and_new_files() {
     assert!(monolit(&fixture.ws, &["find", "draft_route"]).contains("backend/src/routes.rs:"));
     assert!(!monolit(&fixture.ws, &["find", "item"]).contains("py-client/src/py_client/models.py"));
 }
-
-// ---- features ----
 
 const BRIEF: &str = "# Orders v2\n\n## Summary\n\nAdds an orders endpoint and shows it in the UI.\n\n## backend\n\nNew `GET /orders` route.\n\n## Notes\n\nprivate notes\n";
 
@@ -1711,9 +1693,6 @@ fn a_rebased_feature_needs_force_to_update_its_pull_request() {
     );
 }
 
-// ---- test ----
-
-/// Give each named repo a test command in the manifest.
 fn set_test_commands(fixture: &Fixture, commands: &[(&str, &str)]) {
     let mut manifest = fixture.read("monolit.toml");
     for (repo, command) in commands {
@@ -1962,8 +1941,6 @@ frontend  uncommitted changes  echo frontend-ok
     assert!(stderr_of(&output).contains("nowhere is not a repo in this workspace"));
 }
 
-// ---- next ----
-
 #[test]
 fn the_generated_block_is_the_table_the_connections_and_four_lines() {
     let fixture = Fixture::synced();
@@ -2084,8 +2061,6 @@ later not cloned: `monolit sync later`
         "{output}"
     );
 }
-
-// ---- modes ----
 
 /// Run a hook command as Claude Code does before a tool call: the call, as JSON, on stdin.
 fn run_hook_with(ws: &Path, command: &str, input: &Value) -> Output {
@@ -2274,9 +2249,6 @@ the hook that refuses new branches and worktrees is installed in .claude/setting
     );
 }
 
-// ---- checks and timings ----
-
-/// Add a line, written as TOML, to a repo's table in the manifest.
 fn set_repo_line(fixture: &Fixture, repo: &str, line: &str) {
     let manifest = fixture.read("monolit.toml");
     let table = format!("[repos.{repo}]\n");
@@ -2288,7 +2260,6 @@ fn set_repo_line(fixture: &Fixture, repo: &str, line: &str) {
     .unwrap();
 }
 
-/// The runs recorded so far, one JSON object each.
 fn timing_lines(fixture: &Fixture) -> Vec<Value> {
     fs::read_to_string(fixture.ws.join(".monolit/timings.jsonl"))
         .unwrap_or_default()
@@ -2720,8 +2691,6 @@ fn a_slow_check_runs_in_the_background_and_reports_at_the_end_of_a_later_turn() 
     assert_eq!(run_hook(&fixture.ws, &command).status.code(), Some(0));
     assert_eq!(runs(), 3);
 }
-
-// ---- dependencies, linking and artifacts ----
 
 fn append(path: &Path, text: &str) {
     let existing = fs::read_to_string(path).unwrap();
@@ -3330,8 +3299,6 @@ fn clones_stay_out_of_git_but_visible_to_search_tools() {
     );
 }
 
-// ---- sync --commit and the session-start hook ----
-
 #[test]
 fn sync_commit_commits_only_the_generated_files() {
     let fixture = Fixture::synced();
@@ -3517,8 +3484,6 @@ fn hook_install_refuses_settings_it_cannot_read_without_changing_them() {
     assert_eq!(fixture.read(".claude/settings.json"), "{ not json");
 }
 
-// ---- quiet tests and the after-turn hook ----
-
 #[test]
 fn a_quiet_test_run_prints_only_the_end_of_what_failed() {
     let fixture = Fixture::synced();
@@ -3617,8 +3582,6 @@ fn the_after_turn_hook_blocks_once_for_each_new_failure() {
     monolit(&fixture.ws, &["hook", "remove"]);
     assert_eq!(hook_settings(&fixture), json!({}));
 }
-
-// ---- guard ----
 
 #[test]
 fn guard_reports_guarded_words_only_in_lines_a_repo_would_gain() {
@@ -3762,8 +3725,6 @@ These lines would put a guarded word into a repo that colleagues share, who do n
     assert_eq!(hook_settings(&fixture), json!({}));
 }
 
-// ---- snapshots ----
-
 /// Run monolit as if the time were `now`, in seconds since 1970.
 fn monolit_at(dir: &Path, now: u64, args: &[&str]) -> String {
     let output = run(Command::new(env!("CARGO_BIN_EXE_monolit"))
@@ -3799,7 +3760,6 @@ fn tree_of(dir: &Path) -> BTreeMap<String, Vec<u8>> {
     files
 }
 
-/// The snapshot ids a repo has, oldest first.
 fn snapshot_ids(fixture: &Fixture, repo: &str) -> Vec<String> {
     let mut ids: Vec<String> = fs::read_dir(fixture.ws.join(".monolit/snapshots").join(repo))
         .unwrap()
@@ -4026,8 +3986,6 @@ fn snapshots_age_out_but_never_the_latest_and_never_reach_git() {
     assert!(!untracked.contains("snapshots"), "{untracked}");
 }
 
-// ---- units ----
-
 #[test]
 fn units_record_the_files_each_piece_of_work_touched() {
     let fixture = Fixture::synced();
@@ -4168,8 +4126,6 @@ each unit's own change to a shared file is in .monolit/units/<unit>/<repo>.patch
     assert!(!untracked.contains("unit"), "{untracked}");
 }
 
-// ---- refs ----
-
 #[test]
 fn refs_lists_every_use_of_a_name_across_repos_including_new_files() {
     let fixture = Fixture::synced();
@@ -4206,8 +4162,6 @@ shared-lib/src/validate.rs:46: assert_eq!(validate_name(\"widget\"), Ok(()));
         "no use of \"validate_nam\" in any repo\n"
     );
 }
-
-// ---- deps --suggest ----
 
 #[test]
 fn deps_suggest_points_out_stale_pins_and_mixed_versions() {
@@ -4587,8 +4541,6 @@ fn an_automatic_sync_asks_again_after_the_fetch_whether_the_agents_are_quiet() {
     );
 }
 
-// ---- usage ----
-
 /// Run monolit as one caller or another. Claude Code's marks are taken out of
 /// the environment these tests run in, which may be an agent's shell, and
 /// `marks` are put in their place.
@@ -4608,7 +4560,6 @@ fn monolit_as(dir: &Path, now: u64, marks: &[&str], args: &[&str]) -> Output {
 
 const USAGE: &str = ".monolit/usage.jsonl";
 
-/// The runs recorded so far, one JSON object each.
 fn usage_lines(fixture: &Fixture) -> Vec<Value> {
     fs::read_to_string(fixture.ws.join(USAGE))
         .unwrap_or_default()

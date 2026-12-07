@@ -1,13 +1,8 @@
-//! Builds the code map from the commits recorded in the lock:
+//! Builds the code map from the commits recorded in the lock: an index block in the top-level
+//! `CLAUDE.md`, a rule file per repo in `.claude/rules/`, and a symbol cache in `.monolit/`.
 //!
-//! - an index block in the top-level `CLAUDE.md`, always in an agent's context;
-//! - one path-scoped rule file per repo in `.claude/rules/`, loaded when the
-//!   agent works on files in that repo;
-//! - a symbol cache in `.monolit/`, searched by `monolit find`, which also
-//!   parses whatever differs in the working tree so local branches are found.
-//!
-//! Everything is derived by parsing, so generating it costs no model tokens,
-//! and symbols are cached by blob hash, so only changed files are parsed again.
+//! Everything is derived by parsing, so generating it costs no model tokens, and symbols are cached
+//! by blob hash, so only changed files are parsed again.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -21,6 +16,7 @@ use crate::git::{self, Tree};
 use crate::links::{self, Packages};
 use crate::manifest::{Lock, LockEntry, Mode, RepoSpec, Workspace};
 use crate::symbols::{self, Parsed, Symbol};
+use crate::text::{counted, counted_as};
 
 /// Bump when what is extracted from a file changes, so caches written by older versions are discarded.
 const CACHE_VERSION: u32 = 3;
@@ -41,7 +37,6 @@ struct Cache {
     version: u32,
     /// The commit the files were read from.
     commit: String,
-    /// Source files by path, each with the blob it was parsed from.
     files: BTreeMap<String, CachedFile>,
 }
 
@@ -52,11 +47,10 @@ struct CachedFile {
     parsed: Parsed,
 }
 
-/// What was read from one repo at its locked commit.
 struct MappedRepo<'a> {
     entry: &'a LockEntry,
     info: RepoInfo,
-    /// Every file in the commit: path to blob hash.
+    /// Path to blob hash.
     files: BTreeMap<String, String>,
     cache: Cache,
     packages: Packages,
@@ -64,10 +58,8 @@ struct MappedRepo<'a> {
     reused: usize,
 }
 
-/// Regenerate the index, the per-repo rule files and the symbol cache.
-/// The rule files hold each repo's facts and connections; the listing of its
-/// files and definitions is added only when the manifest asks for it, because
-/// text that sits in an agent's context every turn costs more than it saves.
+/// A rule file lists its repo's files and definitions only when the manifest asks: text that sits
+/// in an agent's context every turn costs more than it saves.
 pub fn map(ws: &Workspace) -> Result<()> {
     let layout = ws.manifest.map.layout;
     let lock = ws.lock()?;
@@ -185,12 +177,11 @@ fn parse(path: &str, source: &[u8]) -> Parsed {
     symbols::extract(path, source)
 }
 
-/// A repo's source files as they are now: the index of the commit it was
-/// mapped at, with every file that differs in the working tree parsed afresh.
-/// That commit is the locked one unless a sync skipped the map. Empty for a
-/// repo that is not locked or not cloned here. A repo that is, and has no
-/// index from this version of monolit, is an error: answering from the few
-/// files that differ would look like an answer about the whole repo.
+/// A repo's source files as they are now: the index of the commit it was mapped at, with every file
+/// that differs in the working tree parsed afresh.
+///
+/// An index from another version is an error: answering from the few files that differ would look
+/// like an answer about the whole repo.
 pub fn current(ws: &Workspace, lock: &Lock, name: &str) -> Result<BTreeMap<String, Parsed>> {
     let dir = ws.root.join(name);
     if !lock.repos.contains_key(name) || !git::is_repo(&dir) {
@@ -215,7 +206,6 @@ pub fn current(ws: &Workspace, lock: &Lock, name: &str) -> Result<BTreeMap<Strin
         .collect())
 }
 
-/// Replace the locked commit's entries with the working tree's for every file that differs.
 fn overlay_working_tree(dir: &Path, commit: &str, cache: &mut Cache) -> Result<()> {
     for path in git::changed_since(dir, commit)? {
         if !symbols::supported(&path) {
@@ -261,7 +251,7 @@ fn rule_file_name(name: &str) -> String {
     format!("{RULE_PREFIX}{name}.md")
 }
 
-/// Delete rule files for repos that are no longer mapped; a stale map misleads more than none.
+/// A stale map misleads more than none.
 fn remove_stale_rules(rules_dir: &Path, mapped: &BTreeSet<&str>) -> Result<()> {
     for entry in fs::read_dir(rules_dir)?.filter_map(|entry| entry.ok()) {
         let file_name = entry.file_name();
@@ -274,8 +264,6 @@ fn remove_stale_rules(rules_dir: &Path, mapped: &BTreeSet<&str>) -> Result<()> {
     }
     Ok(())
 }
-
-// ---- Rendering ----
 
 fn render_rule(name: &str, repo: &MappedRepo, connections: &[String], with_layout: bool) -> String {
     let (entry, info) = (repo.entry, &repo.info);
@@ -364,7 +352,7 @@ fn layout(files: &BTreeMap<String, String>, cache: &Cache) -> (Vec<String>, bool
     if hidden > 0 {
         summarised.push(format!(
             "- ... and {}",
-            plural(hidden, "more directory", "more directories")
+            counted_as(hidden, "more directory", "more directories")
         ));
     }
     (summarised, false)
@@ -401,14 +389,10 @@ fn layout_by_file(files: &BTreeMap<String, String>, cache: &Cache) -> Vec<String
         }
         let mut extras = Vec::new();
         if detail.tests > 0 {
-            extras.push(plural(
-                detail.tests,
-                "test or example file",
-                "test or example files",
-            ));
+            extras.push(counted(detail.tests, "test or example file"));
         }
         if detail.others > 0 {
-            extras.push(plural(detail.others, "other file", "other files"));
+            extras.push(counted(detail.others, "other file"));
         }
         let extras = if extras.is_empty() {
             String::new()
@@ -434,8 +418,8 @@ struct DirSummary<'a> {
     others: Vec<&'a str>,
 }
 
-/// One line per directory that defines something public, with directories
-/// deeper than `depth` folded into their ancestor.
+/// One line per directory that defines something public; directories deeper than `depth` fold into
+/// their ancestor.
 fn layout_by_dir(files: &BTreeMap<String, String>, cache: &Cache, depth: usize) -> Vec<String> {
     // Shallow files first, and a module's entry file before its siblings: what a
     // directory is for shows nearest its top, and only the first names are printed.
@@ -475,7 +459,7 @@ fn layout_by_dir(files: &BTreeMap<String, String>, cache: &Cache, depth: usize) 
             elsewhere += summary.files;
             continue;
         }
-        let count = plural(summary.files, "file", "files");
+        let count = counted(summary.files, "file");
         lines.push(format!(
             "- `{}` ({count}): {}",
             dir_label(&dir),
@@ -486,9 +470,8 @@ fn layout_by_dir(files: &BTreeMap<String, String>, cache: &Cache, depth: usize) 
     lines
 }
 
-/// Everything left out of a layout because it defines nothing to navigate by.
 fn elsewhere_line(files: usize) -> Option<String> {
-    let count = plural(files, "file", "files");
+    let count = counted(files, "file");
     (files > 0).then(|| format!("- elsewhere: {count} with no public definitions (tests, examples, configuration, documentation)"))
 }
 
@@ -501,7 +484,7 @@ fn is_entry_file(path: &str) -> bool {
     )
 }
 
-/// The names worth showing for a file: its public definitions, or all of them if it exports nothing.
+/// A file's public definitions, or all of them if it exports nothing.
 fn headline_names(symbols: &[Symbol]) -> Vec<&str> {
     let top_level = || symbols.iter().filter(|symbol| symbol.kind != "method");
     let public: Vec<&str> = top_level()
@@ -553,7 +536,6 @@ fn dir_label(dir: &str) -> String {
     }
 }
 
-/// Join the distinct names in order, showing at most `cap` of them.
 fn join_capped(names: &[&str], cap: usize) -> String {
     let mut seen = BTreeSet::new();
     let unique: Vec<&str> = names
@@ -574,12 +556,8 @@ fn join_capped(names: &[&str], cap: usize) -> String {
     }
 }
 
-fn plural(count: usize, one: &str, many: &str) -> String {
-    format!("{count} {}", if count == 1 { one } else { many })
-}
-
-/// A repo's row in the index. How to build and test it is in its own rule
-/// file, which loads when work starts there, and not here on every turn.
+/// How to build and test a repo is in its rule file, which loads when work starts there, and not
+/// here on every turn.
 fn index_row(name: &str, info: &RepoInfo) -> String {
     format!(
         "| `{name}/` | {} | {} |",
@@ -588,8 +566,7 @@ fn index_row(name: &str, info: &RepoInfo) -> String {
     )
 }
 
-/// Write the index into the top-level CLAUDE.md, replacing the previous block
-/// and leaving everything the user wrote around it untouched.
+/// Replaces the previous block and leaves everything the user wrote around it untouched.
 fn write_index(root: &Path, rows: &[String], connections: &[String], mode: Mode) -> Result<()> {
     let connections = if connections.is_empty() {
         String::new()
@@ -642,10 +619,6 @@ fn write_index(root: &Path, rows: &[String], connections: &[String], mode: Mode)
     fs::write(&path, updated).with_context(|| format!("cannot write {}", path.display()))
 }
 
-// ---- Lookup ----
-
-/// Print every definition whose name contains `query`, exact matches first,
-/// as the working trees have it now.
 pub fn find(ws: &Workspace, query: &str) -> Result<()> {
     let needle = query.to_lowercase();
     let lock = ws.lock()?;

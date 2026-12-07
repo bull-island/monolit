@@ -29,13 +29,13 @@ mod suggest;
 mod symbols;
 mod sync;
 mod testing;
+mod text;
 mod timings;
 mod unit;
 mod usage;
 mod uses;
 
 use std::any::Any;
-use std::collections::BTreeSet;
 use std::panic;
 use std::process::ExitCode;
 
@@ -489,7 +489,7 @@ fn run(command: Command) -> Result<ExitCode> {
                 }
                 HookCommand::Session => {
                     // Saved first, so `next` does not ask for the snapshot this hook takes.
-                    if let Err(error) = snapshot::take(&ws, &kept_snapshots(&ws)) {
+                    if let Err(error) = snapshot::take(&ws, &unit::kept_snapshots(&ws)) {
                         eprintln!("snapshot: FAILED: {error:#}");
                     }
                     next::next(&ws)?;
@@ -509,8 +509,8 @@ fn run(command: Command) -> Result<ExitCode> {
                 ScheduleCommand::Run => {
                     schedule::begin_run(&ws)?;
                     // First, so the work is saved before a sync can move anything under it.
-                    let saved =
-                        snapshot::scheduled(&ws, &kept_snapshots(&ws)).unwrap_or_else(|error| {
+                    let saved = snapshot::scheduled(&ws, &unit::kept_snapshots(&ws))
+                        .unwrap_or_else(|error| {
                             println!("snapshot: FAILED: {error:#}");
                             false
                         });
@@ -532,7 +532,7 @@ fn run(command: Command) -> Result<ExitCode> {
         Command::Snapshot { command } => {
             let ws = Workspace::discover()?;
             let done = match command {
-                None => snapshot::snapshot(&ws, &kept_snapshots(&ws))?,
+                None => snapshot::snapshot(&ws, &unit::kept_snapshots(&ws))?,
                 Some(SnapshotCommand::List { repo }) => {
                     snapshot::list(&ws, repo.as_deref())?;
                     true
@@ -675,11 +675,6 @@ fn offer_ide_roots(root: &std::path::Path) -> Result<()> {
         );
     }
     Ok(())
-}
-
-/// Snapshots that must outlive the usual retention: those an open unit starts from.
-fn kept_snapshots(ws: &Workspace) -> BTreeSet<(String, String)> {
-    unit::kept_snapshots(ws)
 }
 
 fn run_sync(ws: &Workspace, moves: sync::Moves, no_map: bool, only: &[String]) -> Result<ExitCode> {

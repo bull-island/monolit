@@ -1,8 +1,7 @@
 //! `monolit next`: what to do now, most urgent first.
 //!
-//! The same state `status` reads, turned into at most eight lines, each ending
-//! in the command that deals with it. It prints nothing when all is well, so
-//! it can run at the start of every session without adding standing text.
+//! It prints nothing when all is well, so it can run at the start of every session without adding
+//! standing text.
 
 use anyhow::Result;
 
@@ -12,6 +11,7 @@ use crate::guard;
 use crate::hold;
 use crate::manifest::{Mode, Workspace};
 use crate::status::{self, RepoStatus};
+use crate::text::{counted, counted_as};
 use crate::unit;
 
 /// More than this is a list nobody reads.
@@ -26,11 +26,6 @@ fn names(repos: &[&str]) -> String {
     }
 }
 
-fn counted(count: usize, one: &str, many: &str) -> String {
-    format!("{count} {}", if count == 1 { one } else { many })
-}
-
-/// Everything that needs attention, most urgent first, uncapped.
 fn everything(ws: &Workspace) -> Result<Vec<String>> {
     let repos = status::inspect(ws)?;
     let cloned: Vec<&RepoStatus> = repos
@@ -104,7 +99,7 @@ fn everything(ws: &Workspace) -> Result<Vec<String>> {
                 status.name,
                 status.behind,
                 status.upstream,
-                counted(status.both_sides.len(), "file", "files")
+                counted(status.both_sides.len(), "file")
             ));
         }
     }
@@ -112,14 +107,10 @@ fn everything(ws: &Workspace) -> Result<Vec<String>> {
     for status in cloned.iter().filter(|_| prototype) {
         let mut extras = Vec::new();
         if !status.worktrees.is_empty() {
-            extras.push(counted(
-                status.worktrees.len(),
-                "extra worktree",
-                "extra worktrees",
-            ));
+            extras.push(counted(status.worktrees.len(), "extra worktree"));
         }
         if !status.branches.is_empty() {
-            extras.push(counted(
+            extras.push(counted_as(
                 status.branches.len(),
                 "extra local branch",
                 "extra local branches",
@@ -149,7 +140,6 @@ fn everything(ws: &Workspace) -> Result<Vec<String>> {
     Ok(lines)
 }
 
-/// Keep the most urgent lines, and say how many were left out.
 fn capped(mut lines: Vec<String>) -> Vec<String> {
     if lines.len() > MAX_LINES {
         let left_out = lines.len() - (MAX_LINES - 1);
@@ -159,7 +149,6 @@ fn capped(mut lines: Vec<String>) -> Vec<String> {
     lines
 }
 
-/// `monolit next`: print what needs attention, or nothing.
 pub fn next(ws: &Workspace) -> Result<()> {
     for line in capped(everything(ws)?) {
         println!("{line}");

@@ -14,21 +14,19 @@ use crate::ide;
 use crate::links;
 use crate::manifest::{Mode, Workspace};
 use crate::snapshot;
-use crate::sync::print_table;
+use crate::text::{counted, print_table};
 use crate::unit;
 
 /// A snapshot this old no longer covers work that is still going on.
 pub const STALE_SNAPSHOT_SECONDS: u64 = 3_600;
 
-/// What `status` knows about one cloned repo.
 pub struct RepoStatus {
     pub name: String,
-    /// The checked-out branch, or `None` on a detached HEAD.
+    /// `None` on a detached HEAD.
     pub branch: Option<String>,
     pub upstream: String,
     pub ahead: u32,
     pub behind: u32,
-    /// Tracked files have uncommitted changes.
     pub dirty: bool,
     /// Seconds since the latest snapshot, when there is uncommitted or untracked
     /// work for one to hold; `Some(None)` if that work was never snapshotted.
@@ -44,7 +42,6 @@ pub struct RepoStatus {
     /// Files changed both upstream and locally since the two parted: where a
     /// rebase or merge could conflict. A forecast from file names alone.
     pub both_sides: Vec<String>,
-    /// Guarded words in the lines the repo would gain.
     pub guarded: usize,
     /// The IDE project at the top level does not list the clone as a git root,
     /// and monolit has not been asked to keep that list.
@@ -52,12 +49,10 @@ pub struct RepoStatus {
 }
 
 impl RepoStatus {
-    /// The snapshot is missing or old enough to say so.
     pub fn snapshot_is_stale(&self) -> bool {
         matches!(self.snapshot_age, Some(age) if age.is_none_or(|age| age > STALE_SNAPSHOT_SECONDS))
     }
 
-    /// What sets the checkout apart, as the parts of one table cell.
     fn parts(&self) -> Vec<String> {
         let upstream = &self.upstream;
         let mut parts = Vec::new();
@@ -103,10 +98,6 @@ impl RepoStatus {
         }
         parts
     }
-}
-
-fn counted(count: usize, noun: &str) -> String {
-    format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
 }
 
 /// Every repo in the manifest: its status, or `None` if it is not cloned.
@@ -211,8 +202,6 @@ fn idle_default_branch(dir: &Path) -> Option<String> {
     (own == "0").then_some(default)
 }
 
-/// Files that upstream changed since the checkout parted from it, and that
-/// the checkout changed too, committed or not.
 fn both_sides(dir: &Path, upstream: &str) -> Result<Vec<String>> {
     let names = |args: &[&str]| -> Result<BTreeSet<String>> {
         Ok(git(dir, args)?
@@ -244,8 +233,6 @@ fn both_sides(dir: &Path, upstream: &str) -> Result<Vec<String>> {
     Ok(theirs.intersection(&ours).cloned().collect())
 }
 
-/// Print each repo's branch and state as of the last fetch, one line per repo.
-/// `verbose` then names what the table only counts.
 pub fn status(ws: &Workspace, verbose: bool) -> Result<()> {
     let repos = inspect(ws)?;
     let mut rows = Vec::new();

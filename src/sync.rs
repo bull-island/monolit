@@ -13,14 +13,13 @@ use crate::hook::quote;
 use crate::ide;
 use crate::manifest::{self, LockEntry, RepoSpec, Workspace};
 use crate::quiet;
+use crate::text::{listed, print_table};
 
-/// How many repos are cloned or fetched at the same time.
 const MAX_PARALLEL_REPOS: usize = 8;
 
 /// How far a sync may go past fetching.
 #[derive(Clone, Copy)]
 pub struct Moves {
-    /// Rebase a branch that has fallen behind.
     pub rebase: bool,
     /// Leave every checkout where it is: fetch and record only.
     pub still: bool,
@@ -29,9 +28,7 @@ pub struct Moves {
     pub automatic: bool,
 }
 
-/// Clone or fetch every repo, or only those named in `only`, and record the
-/// upstream commits in the lock. One repo failing does not stop the others;
-/// returns whether all succeeded.
+/// One repo failing does not stop the others. Whether all succeeded.
 pub fn sync(ws: &Workspace, moves: Moves, only: &[String]) -> Result<bool> {
     for name in only {
         if !ws.manifest.repos.contains_key(name) {
@@ -150,8 +147,7 @@ const GENERATED: [&str; 5] = [
     ".claude/rules/monolit-*.md",
 ];
 
-/// Fail unless the workspace root is a git repository, so `sync --commit` can
-/// say so before it spends time fetching.
+/// So `sync --commit` can say so before it spends time fetching.
 pub fn require_repo(ws: &Workspace) -> Result<()> {
     if !git::is_repo(&ws.root) {
         bail!(
@@ -267,10 +263,8 @@ fn sync_repo(
     Ok((LockEntry { branch, commit }, summary))
 }
 
-/// Whether a checkout has to stay where it is. Asked after the fetch, which can
-/// take a while, and just before anything moves: a repo held, or an agent that
-/// began work, in the meantime counts. A held repo is being changed, so nothing
-/// moves under it whoever asked; only an automatic sync waits for quiet.
+/// Asked after the fetch, which can take a while, and just before anything moves. A held repo is
+/// being changed, so nothing moves under it whoever asked; only an automatic sync waits for quiet.
 fn must_stay(ws: &Workspace, name: &str, automatic: bool) -> bool {
     hold::is_held(ws, name) || (automatic && quiet::reason_to_wait(ws).is_some())
 }
@@ -285,9 +279,8 @@ fn clone(root: &Path, name: &str, spec: &RepoSpec) -> Result<()> {
     git(root, &args).map(drop)
 }
 
-/// Bring the working copy up to date with `upstream` where that is safe, and
-/// describe the result. Nothing here discards or rewrites local work unless
-/// `rebase` was asked for, and a rebase that conflicts is rolled back.
+/// Nothing here discards or rewrites local work unless `rebase` was asked for, and a rebase that
+/// conflicts is rolled back.
 fn update_checkout(dir: &Path, branch: &str, upstream: &str, rebase: bool) -> Result<String> {
     let current = git::current_branch(dir);
     let on_tracked = current.as_deref() == Some(branch);
@@ -341,12 +334,9 @@ fn rebase_onto(dir: &Path, upstream: &str, behind: u32) -> Result<String> {
     ))
 }
 
-/// Bring the default branch up to date from origin, then merge it into the
-/// tracked branch where that is safe, and say what happened; `None` when the
-/// tracked branch is the default or already holds all of it. A merge, not a
-/// rebase, as the tracked branch may be pushed. One that conflicts is rolled
-/// back, one that fails the check is taken back where that costs no work done
-/// since, and nothing is pushed.
+/// `None` when the tracked branch is the default or already holds all of it. A merge, not a rebase,
+/// as the tracked branch may be pushed. One that conflicts is rolled back, one that fails the check
+/// is taken back where that costs no work done since, and nothing is pushed.
 fn merge_default_branch(
     dir: &Path,
     branch: &str,
@@ -410,9 +400,8 @@ fn merge_default_branch(
     )))
 }
 
-/// Take back the merge monolit has just made, unless that would cost work done
-/// since: a check can run for minutes, with an agent or a person at work in the
-/// repo meanwhile. Returns what was in the way, if the merge had to stay.
+/// Takes back the merge monolit has just made, unless that would cost work done since: a check can
+/// run for minutes. Returns what was in the way, if the merge had to stay.
 fn undo_merge(dir: &Path, branch: &str, before: &str, merged: &str) -> Option<String> {
     // Only the merge itself is taken back. A branch that has gained a commit,
     // or been left for another, is no longer where the merge left it.
@@ -434,12 +423,11 @@ fn undo_merge(dir: &Path, branch: &str, before: &str, merged: &str) -> Option<St
         files => format!(
             "{} files it changed have been edited since ({})",
             files.len(),
-            listed(files)
+            listed(files.to_vec())
         ),
     })
 }
 
-/// The files a merge changed whose working copy no longer matches it.
 fn edited_since_merge(dir: &Path, before: &str, merged: &str) -> Vec<String> {
     let brought_in = git(
         dir,
@@ -462,28 +450,14 @@ fn edited_since_merge(dir: &Path, before: &str, merged: &str) -> Vec<String> {
         .collect()
 }
 
-/// The first few of `files`, and how many more there are.
-fn listed(files: &[String]) -> String {
-    const SHOWN: usize = 3;
-    let shown = files[..files.len().min(SHOWN)].join(", ");
-    match files.len().saturating_sub(SHOWN) {
-        0 => shown,
-        more => format!("{shown} and {more} more"),
-    }
-}
-
-/// Where the check of each merge of the default branch writes its output.
 const MERGE_LOGS: &str = ".monolit/logs/merge-check";
 
-/// A repo's check, run on what a merge changed.
 struct MergeCheck<'a> {
     command: &'a str,
     log: PathBuf,
 }
 
 impl MergeCheck<'_> {
-    /// Run the check in the repo, on the files the merge since `before`
-    /// changed where it takes `{files}`, and say whether it passed.
     fn passes(&self, dir: &Path, before: &str) -> Result<bool> {
         let command = if self.command.contains(FILES) {
             // Only what the merge brought in: untracked files are not its doing.
@@ -527,7 +501,6 @@ impl MergeCheck<'_> {
     }
 }
 
-/// Keep the local copy of the tracked branch current while another branch is checked out.
 fn fast_forward_local_branch(dir: &Path, branch: &str, upstream: &str) {
     let local = format!("refs/heads/{branch}");
     if git::has_branch(dir, branch) {
@@ -542,28 +515,5 @@ fn fast_forward_local_branch(dir: &Path, branch: &str, upstream: &str) {
                 &format!("refs/remotes/{upstream}:{local}"),
             ],
         );
-    }
-}
-
-/// Print rows under headers with aligned columns.
-pub fn print_table<const N: usize>(headers: [&str; N], rows: &[[String; N]]) {
-    let widths: [usize; N] = std::array::from_fn(|column| {
-        rows.iter()
-            .map(|row| row[column].len())
-            .chain([headers[column].len()])
-            .max()
-            .unwrap_or(0)
-    });
-    let print_row = |cells: [&str; N]| {
-        let padded: Vec<String> = cells
-            .iter()
-            .zip(widths)
-            .map(|(cell, width)| format!("{cell:width$}"))
-            .collect();
-        println!("{}", padded.join("  ").trim_end());
-    };
-    print_row(headers);
-    for row in rows {
-        print_row(row.each_ref().map(String::as_str));
     }
 }

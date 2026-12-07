@@ -29,11 +29,10 @@ pub struct RepoInfo {
     pub description: String,
     pub build: Option<String>,
     pub test: Option<String>,
-    /// Root-relative documentation worth reading before working in the repo.
     pub docs: Vec<String>,
 }
 
-/// What the build files found so far say. The first ecosystem to supply a value keeps it.
+/// The first ecosystem to supply a value keeps it.
 #[derive(Default)]
 struct Found {
     stacks: Vec<&'static str>,
@@ -173,8 +172,7 @@ fn node(tree: &mut Tree, found: &mut Found) {
     );
 }
 
-/// Gradle and Maven projects. The wrapper script, when the repo carries one,
-/// is the build its people use.
+/// The wrapper script, when the repo carries one, is the build its people use.
 fn jvm(tree: &mut Tree, found: &mut Found) {
     const GRADLE: [&str; 4] = [
         "build.gradle",
@@ -214,8 +212,7 @@ fn jvm(tree: &mut Tree, found: &mut Found) {
     );
 }
 
-/// The names of the tasks a root `Taskfile.yml` defines. Read as text: the
-/// keys one level under a top-level `tasks:`.
+/// Read as text: the keys one level under a top-level `tasks:`.
 pub fn taskfile_tasks(tree: &mut Tree) -> BTreeSet<String> {
     const NAMES: [&str; 4] = [
         "Taskfile.yml",
@@ -230,7 +227,6 @@ pub fn taskfile_tasks(tree: &mut Tree) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
-/// The task names in the text of a Taskfile.
 pub fn task_names(taskfile: &str) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     let mut lines = taskfile
@@ -273,10 +269,8 @@ fn node_manager(tree: &Tree, declared: &str) -> &'static str {
         .map_or("npm", |(name, _)| name)
 }
 
-/// What a path counts as when a repo is described by what it mostly holds.
-/// Terraform counts beside the programming languages, and so do deployment
-/// manifests (as `infrastructure`, when the repo has charts or kustomizations),
-/// so that an infrastructure repo is not named after its few helper scripts.
+/// Terraform and deployment manifests count beside the languages, so an infrastructure repo is not
+/// named after its helper scripts.
 fn language<'a>(path: &str, infrastructure: &'a str) -> Option<&'a str> {
     if path.ends_with(".tf") {
         Some("Terraform")
@@ -293,9 +287,6 @@ fn is_manifest(path: &str) -> bool {
         .any(|extension| path.ends_with(extension))
 }
 
-/// The repo's stack: what its build files say, or failing that what it mostly
-/// holds. Infrastructure is named when it is most of the repo, and comes
-/// first; a chart folder inside a service does not make the service Helm.
 fn stack<'a>(from_build_files: &[&'static str], paths: impl Iterator<Item = &'a str>) -> String {
     let paths: Vec<&str> = paths.collect();
     let file_name = |path: &&str| path.rsplit('/').next().unwrap_or(path).to_string();
@@ -333,9 +324,7 @@ fn stack<'a>(from_build_files: &[&'static str], paths: impl Iterator<Item = &'a 
     parts.join(" + ")
 }
 
-/// With no build file at the root (a repo of several projects, say), name
-/// what each makes up at least a tenth of the repo's source, Terraform and,
-/// where `infrastructure` names any, deployment manifests.
+/// With no build file at the root, whatever makes up at least a tenth of the repo's source.
 fn dominant_languages<'a>(paths: impl Iterator<Item = &'a str>, infrastructure: &str) -> String {
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     for language in paths.filter_map(|path| language(path, infrastructure)) {
@@ -357,7 +346,6 @@ fn dominant_languages<'a>(paths: impl Iterator<Item = &'a str>, infrastructure: 
     }
 }
 
-/// Look up a string at a dotted path in a TOML document.
 fn toml_string(text: &str, path: &[&str]) -> Option<String> {
     let document: toml::Table = toml::from_str(text).ok()?;
     let (first, rest) = path.split_first()?;
@@ -368,7 +356,6 @@ fn toml_string(text: &str, path: &[&str]) -> Option<String> {
     value.as_str().map(str::to_string)
 }
 
-/// The first paragraph of prose in a README, skipping headings, badges and markup.
 fn readme_summary(readme: &str) -> Option<String> {
     let paragraph: Vec<&str> = readme
         .lines()

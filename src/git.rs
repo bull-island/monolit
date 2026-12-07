@@ -19,7 +19,6 @@ fn run(dir: &Path, args: &[&str]) -> Result<Output> {
         .with_context(|| format!("failed to run git {}", args.join(" ")))
 }
 
-/// Run git in `dir` and return its stdout, failing with git's own error message.
 pub fn git(dir: &Path, args: &[&str]) -> Result<String> {
     let output = run(dir, args)?;
     if !output.status.success() {
@@ -35,9 +34,8 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<String> {
         .to_string())
 }
 
-/// Run git in `dir` and return its stdout byte for byte, for output that is
-/// not text. Optional locks are off, so git does not refresh the clone's index
-/// as a side effect of looking at it.
+/// Optional locks are off, so git does not refresh the clone's index as a side effect of looking at
+/// it.
 pub fn git_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let output = Command::new("git")
         .arg("-C")
@@ -57,7 +55,6 @@ pub fn git_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
-/// Run git in `dir` and report only whether it succeeded.
 pub fn git_ok(dir: &Path, args: &[&str]) -> bool {
     run(dir, args).is_ok_and(|output| output.status.success())
 }
@@ -71,12 +68,32 @@ pub fn has_branch(dir: &Path, branch: &str) -> bool {
     git_ok(dir, &["show-ref", "--verify", "--quiet", &local])
 }
 
-/// The checked-out branch, or `None` on a detached HEAD.
+/// Git's hash of whatever `write` sends it: stable across versions of monolit.
+pub fn hash(dir: &Path, write: impl FnOnce(&mut ChildStdin) -> Result<()>) -> Result<String> {
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["hash-object", "--stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("failed to run git hash-object")?;
+    {
+        let mut input = child.stdin.take().context("git hash-object has no stdin")?;
+        write(&mut input)?;
+    }
+    let output = child.wait_with_output()?;
+    if !output.status.success() {
+        bail!("git hash-object failed");
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// `None` on a detached HEAD.
 pub fn current_branch(dir: &Path) -> Option<String> {
     git(dir, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok()
 }
 
-/// The branch `origin` treats as its default.
 pub fn default_branch(dir: &Path) -> Result<String> {
     let origin_head = [
         "symbolic-ref",
@@ -92,7 +109,7 @@ pub fn default_branch(dir: &Path) -> Result<String> {
     Ok(head.strip_prefix("origin/").unwrap_or(&head).to_string())
 }
 
-/// Whether tracked files have uncommitted changes. Untracked files do not count.
+/// Untracked files do not count.
 pub fn is_dirty(dir: &Path) -> Result<bool> {
     Ok(!git(dir, &["status", "--porcelain", "--untracked-files=no"])?.is_empty())
 }
@@ -115,8 +132,7 @@ pub fn ahead_behind(dir: &Path, upstream: &str) -> Result<(u32, u32)> {
     }
 }
 
-/// Paths whose working-tree content may differ from `commit`: tracked changes since it,
-/// committed or not, plus untracked files that are not ignored.
+/// Tracked changes since `commit`, committed or not, plus untracked files that are not ignored.
 pub fn changed_since(dir: &Path, commit: &str) -> Result<Vec<String>> {
     let tracked = git(
         dir,
@@ -166,7 +182,7 @@ impl Tree {
         })
     }
 
-    /// Every regular file in the commit: path to blob hash.
+    /// Path to blob hash.
     pub fn files(&self) -> &BTreeMap<String, String> {
         &self.files
     }
@@ -193,7 +209,6 @@ impl Tree {
         Ok(content)
     }
 
-    /// The text of a tracked file, or `None` if it is absent or not UTF-8.
     pub fn read_text(&mut self, path: &str) -> Option<String> {
         let blob = self.files.get(path)?.clone();
         String::from_utf8(self.read_blob(&blob).ok()?).ok()

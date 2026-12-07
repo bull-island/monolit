@@ -1,11 +1,8 @@
 //! `monolit unit`: a log of named pieces of work on uncommitted branches.
 //!
-//! A unit is opened before a piece of work and closed after it. Each end is a
-//! snapshot of every repo, and the unit records what differs between the two:
-//! the files, and one patch per repo. The patch is the difference between the
-//! snapshots, not against `HEAD`, so a second unit over the same uncommitted
-//! file records only what the second unit did. Pull requests can be cut along
-//! those lines later.
+//! Each end of a unit is a snapshot of every repo, and the unit records what differs between the
+//! two. The patch is the difference between the snapshots, not against `HEAD`, so a second unit
+//! over the same uncommitted file records only what the second unit did.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -18,11 +15,9 @@ use serde::{Deserialize, Serialize};
 use crate::git::{self, Tree, git};
 use crate::manifest::{Mode, Workspace};
 use crate::snapshot::{self, Outcome, Snapshot};
-use crate::sync::print_table;
+use crate::text::{counted, print_table};
 
-/// Where closed units live, relative to the workspace root.
 const DIR: &str = ".monolit/units";
-/// The unit being worked on, if any.
 const OPEN: &str = ".monolit/unit-open.json";
 const RECORD: &str = "unit.json";
 
@@ -65,7 +60,7 @@ pub fn open(ws: &Workspace) -> Option<Open> {
     serde_json::from_str(&text).ok()
 }
 
-/// Closed units, in the order they were closed.
+/// In the order they were closed.
 fn closed(ws: &Workspace) -> Vec<Unit> {
     let mut units: Vec<Unit> = fs::read_dir(ws.root.join(DIR))
         .into_iter()
@@ -86,7 +81,6 @@ pub fn kept_snapshots(ws: &Workspace) -> BTreeSet<(String, String)> {
         .collect()
 }
 
-/// Snapshot every repo and describe where each one stands.
 fn states(ws: &Workspace) -> Result<BTreeMap<String, RepoState>> {
     let mut states = BTreeMap::new();
     for state in snapshot::take(ws, &kept_snapshots(ws))? {
@@ -126,7 +120,6 @@ fn describe_open(open: &Open) -> String {
     )
 }
 
-/// `monolit unit start <name>`.
 pub fn start(ws: &Workspace, name: &str) -> Result<()> {
     validate_name(name)?;
     if let Some(open) = open(ws) {
@@ -152,7 +145,6 @@ pub fn start(ws: &Workspace, name: &str) -> Result<()> {
     Ok(())
 }
 
-/// `monolit unit done`.
 pub fn done(ws: &Workspace) -> Result<()> {
     let Some(open) = open(ws) else {
         bail!("no unit is open; `monolit unit start <name>` opens one");
@@ -208,8 +200,8 @@ pub fn done(ws: &Workspace) -> Result<()> {
     println!(
         "closed unit {}: {} in {}",
         unit.name,
-        plural(unit.file_count(), "file"),
-        plural(rows.len(), "repo")
+        counted(unit.file_count(), "file"),
+        counted(rows.len(), "repo")
     );
     print_table(["repo", "files", "patch"], &rows);
     println!(
@@ -219,11 +211,6 @@ pub fn done(ws: &Workspace) -> Result<()> {
     Ok(())
 }
 
-fn plural(count: usize, noun: &str) -> String {
-    format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
-}
-
-/// The files that differ between two states of a repo, and the patch from one to the other.
 fn difference(
     ws: &Workspace,
     repo: &str,
@@ -438,7 +425,6 @@ fn shared(units: &[Unit]) -> BTreeMap<String, Vec<&str>> {
     touched
 }
 
-/// `monolit unit list`.
 pub fn list(ws: &Workspace) -> Result<()> {
     let units = closed(ws);
     let open = open(ws);
@@ -455,8 +441,8 @@ pub fn list(ws: &Workspace) -> Result<()> {
         println!(
             "{}  {}, {}",
             unit.name,
-            plural(unit.files.len(), "repo"),
-            plural(unit.file_count(), "file")
+            counted(unit.files.len(), "repo"),
+            counted(unit.file_count(), "file")
         );
         for (repo, files) in &unit.files {
             for file in files {
@@ -481,7 +467,6 @@ pub fn list(ws: &Workspace) -> Result<()> {
     Ok(())
 }
 
-/// `monolit unit log`: the same as a Markdown table, for a progress log kept elsewhere.
 pub fn log(ws: &Workspace) -> Result<()> {
     let units = closed(ws);
     let shared = shared(&units);
@@ -518,8 +503,8 @@ pub fn log(ws: &Workspace) -> Result<()> {
     Ok(())
 }
 
-/// What `status` says about units: the open one, or, in prototype mode, that
-/// work is going on outside any unit. Nothing is written to find out.
+/// The open unit, or, in prototype mode, that work is going on outside any unit. Nothing is written
+/// to find out.
 pub fn status_line(ws: &Workspace) -> Result<Option<String>> {
     if let Some(open) = open(ws) {
         return Ok(Some(describe_open(&open)));

@@ -13,15 +13,13 @@ use anyhow::{Context, Result, bail};
 
 use crate::manifest::Workspace;
 
-/// Where the scheduled runs write, relative to the workspace root.
 pub const LOG: &str = ".monolit/sync.log";
 /// The log is emptied once it passes this size, so it cannot grow without bound.
 const MAX_LOG_BYTES: u64 = 1 << 20;
-/// Starts the block each scheduled run writes to the log.
 const RUN_HEADER: &str = "== sync at ";
 
-/// The launchd label for a workspace. Derived from its path alone, so `remove`
-/// finds the job whichever version of monolit installed it.
+/// Derived from the workspace's path alone, so `remove` finds the job whichever version of monolit
+/// installed it.
 fn label(root: &Path) -> String {
     let slug: String = root
         .to_string_lossy()
@@ -60,8 +58,8 @@ pub const NO_PROMPT_ENV: [(&str, &str); 4] = [
     ("SSH_ASKPASS_REQUIRE", "force"),
 ];
 
-/// Environment for the scheduled run: the installer's PATH, so the same git and
-/// credential helpers are found, plus the no-prompt settings.
+/// The installer's PATH, so the same git and credential helpers are found, plus the no-prompt
+/// settings.
 fn environment() -> Vec<(String, String)> {
     let mut vars: Vec<(String, String)> = NO_PROMPT_ENV
         .iter()
@@ -155,12 +153,11 @@ fn require_macos() -> Result<()> {
     Ok(())
 }
 
-/// Stop the workspace's job if launchd has it. Failure means it was not loaded.
+/// Failure means it was not loaded.
 fn unload(root: &Path) -> Result<()> {
     launchctl(&["bootout", &format!("{}/{}", domain()?, label(root))]).map(drop)
 }
 
-/// Install the job, replacing any earlier one for this workspace.
 pub fn install(ws: &Workspace, minutes: u32) -> Result<()> {
     require_macos()?;
     if minutes == 0 {
@@ -209,7 +206,7 @@ pub fn install(ws: &Workspace, minutes: u32) -> Result<()> {
     Ok(())
 }
 
-/// Remove the job. The log stays.
+/// The log stays.
 pub fn remove(ws: &Workspace) -> Result<()> {
     require_macos()?;
     let path = plist_path(&ws.root)?;
@@ -223,7 +220,6 @@ pub fn remove(ws: &Workspace) -> Result<()> {
     Ok(())
 }
 
-/// Say whether a job is installed and show what its last run logged.
 pub fn status(ws: &Workspace) -> Result<()> {
     require_macos()?;
     let path = plist_path(&ws.root)?;
@@ -251,8 +247,7 @@ pub fn status(ws: &Workspace) -> Result<()> {
     Ok(())
 }
 
-/// What the job runs before snapshotting and syncing: keep the log bounded and mark the run.
-/// launchd appends this process's output to the log.
+/// Keeps the log bounded and marks the run. launchd appends this process's output to the log.
 pub fn begin_run(ws: &Workspace) -> Result<()> {
     let log = ws.root.join(LOG);
     if fs::metadata(&log).is_ok_and(|meta| meta.len() > MAX_LOG_BYTES) {

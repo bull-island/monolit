@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
@@ -19,14 +19,12 @@ use crate::git::{self, Tree, git};
 use crate::links::{self, Ecosystem};
 use crate::manifest::Workspace;
 use crate::snapshot;
-use crate::sync::print_table;
+use crate::text::print_table;
 use crate::timings;
 
-/// How much of a failing repo's output a quiet run prints.
 const FAILURE_TAIL_LINES: usize = 40;
 
-/// What a repo's command is for. Tests and checks are run, logged, timed and
-/// skipped the same way, and kept apart on disk.
+/// Tests and checks are run, logged, timed and skipped the same way, and kept apart on disk.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
     Test,
@@ -41,7 +39,6 @@ impl Kind {
         }
     }
 
-    /// The record of past runs, relative to the workspace root.
     fn record(self) -> &'static str {
         match self {
             Kind::Test => ".monolit/tested.json",
@@ -49,7 +46,6 @@ impl Kind {
         }
     }
 
-    /// Where a quiet run keeps each repo's full output.
     fn logs(self) -> &'static str {
         match self {
             Kind::Test => ".monolit/test-logs",
@@ -57,7 +53,6 @@ impl Kind {
         }
     }
 
-    /// Where a quiet run keeps one repo's full output.
     pub fn log(self, ws: &Workspace, repo: &str) -> PathBuf {
         ws.root.join(self.logs()).join(format!("{repo}.log"))
     }
@@ -74,20 +69,15 @@ pub struct Record {
 
 #[derive(Default)]
 pub struct Options {
-    /// Show what would run, and why, without running anything.
     pub dry_run: bool,
-    /// Run tests even where they already passed in the repo's current state.
     pub force: bool,
-    /// Keep test output in log files and print only the end of what failed.
     pub quiet: bool,
-    /// Do not rerun tests that already failed in the repo's current state.
     pub skip_known_failures: bool,
 }
 
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
     Passed,
-    /// A test command ran and failed.
     Failed,
     /// Nothing failed that had not already failed in the same state.
     FailedAsBefore,
@@ -96,7 +86,6 @@ pub enum Outcome {
 pub struct Step<'a> {
     pub repo: &'a str,
     pub why: String,
-    /// What to run; `None` when there is nothing to.
     pub command: Option<String>,
     /// The command as the manifest has it. It names the run in tables and in
     /// the timings, where a command that differs only in the files it was
@@ -105,11 +94,8 @@ pub struct Step<'a> {
     /// What the plan and the result table say when there is nothing to run.
     pub planned_as: &'static str,
     pub skipped_as: &'static str,
-    /// Identifies everything the result depends on; see `fingerprint`.
     pub fingerprint: String,
-    /// The command already passed with this fingerprint, so it need not run.
     pub passed_before: bool,
-    /// The command already failed with this fingerprint, and rerunning was not asked for.
     pub failed_before: bool,
     /// Source directories of local producers to put on `PYTHONPATH`, relative
     /// to the workspace root. Entries there come before installed packages, so
@@ -118,7 +104,6 @@ pub struct Step<'a> {
 }
 
 impl Step<'_> {
-    /// What the plan says will run.
     pub fn runs(&self) -> &str {
         match &self.shown {
             Some(_) if self.passed_before => "nothing: passed already in this state",
@@ -127,7 +112,6 @@ impl Step<'_> {
         }
     }
 
-    /// How long the run is expected to take, from the command's own history.
     pub fn expected(&self, ws: &Workspace, kind: Kind) -> String {
         self.shown
             .as_deref()
@@ -137,9 +121,7 @@ impl Step<'_> {
     }
 }
 
-/// Test the repos with local changes, or `seeds` when given, and every repo
-/// downstream of them, producers first. A repo whose tests already passed in
-/// its current state is skipped unless `options.force`.
+/// The repos with local changes, or `seeds`, and every repo downstream of them, producers first.
 pub fn test(ws: &Workspace, seeds: &[String], options: &Options) -> Result<Outcome> {
     let changed = if seeds.is_empty() {
         local_changes(ws)?
@@ -290,8 +272,6 @@ pub fn test(ws: &Workspace, seeds: &[String], options: &Options) -> Result<Outco
     conclude(ws, Kind::Test, &steps, &results?, &mut record)
 }
 
-/// Print which repos would run what, and why. A dry run also says how long
-/// each is expected to take, going by the command's earlier runs.
 pub fn print_plan(ws: &Workspace, kind: Kind, steps: &[Step], dry_run: bool) {
     if dry_run {
         let rows: Vec<[String; 4]> = steps
@@ -321,7 +301,6 @@ pub fn print_plan(ws: &Workspace, kind: Kind, steps: &[Step], dry_run: bool) {
     }
 }
 
-/// Record how each step went, print the results, and say how the run ended.
 pub fn conclude(
     ws: &Workspace,
     kind: Kind,
@@ -380,9 +359,7 @@ pub fn local_changes(ws: &Workspace) -> Result<BTreeMap<String, String>> {
 fn named(ws: &Workspace, seeds: &[String]) -> Result<BTreeMap<String, String>> {
     let mut changed = BTreeMap::new();
     for seed in seeds {
-        if !ws.manifest.repos.contains_key(seed) {
-            bail!("{seed} is not a repo in this workspace");
-        }
+        ws.require(seed)?;
         changed.insert(seed.clone(), "named".to_string());
     }
     Ok(changed)
@@ -443,9 +420,8 @@ fn fingerprint<'a>(
     digest(&ws.root, &inputs)
 }
 
-/// The content of a checkout: its commit, plus what differs from that commit
-/// in the working tree. Git-ignored files, such as build output, do not count.
-/// Nothing is written to the repo.
+/// A checkout's commit, plus what differs from it in the working tree. Git-ignored files, such as
+/// build output, do not count. Nothing is written to the repo.
 pub fn state(dir: &Path) -> Result<String> {
     if !git::is_repo(dir) {
         return Ok("not cloned".to_string());
@@ -477,26 +453,8 @@ pub fn state(dir: &Path) -> Result<String> {
     Ok(format!("{head}\n{status}\n{contents}"))
 }
 
-/// Git's hash of `text`, so the digest is stable across versions of monolit.
 pub fn digest(dir: &Path, text: &str) -> Result<String> {
-    let mut child = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["hash-object", "--stdin"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .context("failed to run git hash-object")?;
-    child
-        .stdin
-        .take()
-        .context("git hash-object has no stdin")?
-        .write_all(text.as_bytes())?;
-    let output = child.wait_with_output()?;
-    if !output.status.success() {
-        bail!("git hash-object failed");
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    git::hash(dir, |input| Ok(input.write_all(text.as_bytes())?))
 }
 
 /// Where a Python package's importable code starts: `src/` if it has one, else
@@ -518,9 +476,8 @@ fn python_path_value(ws: &Workspace, dirs: &[String]) -> Result<std::ffi::OsStri
         .context("a path on PYTHONPATH contains a `:`")
 }
 
-/// Run each step's command in its repo. One failing does not stop the rest.
-/// A quiet run sends each command's output to a log file and prints only the
-/// end of what failed, so a passing run costs a reader almost nothing.
+/// One failing does not stop the rest. A quiet run sends each command's output to a log file and
+/// prints only the end of what failed.
 pub fn run(ws: &Workspace, kind: Kind, steps: &[Step], quiet: bool) -> Result<Vec<[String; 2]>> {
     let mut results = Vec::new();
     for step in steps {

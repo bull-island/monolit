@@ -11,7 +11,6 @@ use crate::git::{self, git};
 use crate::links::{self, Ecosystem, Link, Packages, Requirement};
 use crate::manifest::Workspace;
 
-/// Packages from outside the workspace listed before the rest are only counted.
 const MAX_OUTSIDE_PACKAGES: usize = 20;
 
 pub fn suggest(ws: &Workspace) -> Result<()> {

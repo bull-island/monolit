@@ -1,28 +1,22 @@
-//! `monolit deps --seams`: what crosses each boundary between repos.
+//! `monolit deps --seams`: what crosses each boundary between repos: which of the producer's public
+//! definitions the consumer's files import or name, and which of the consumer's types implement or
+//! extend one.
 //!
-//! `deps` says that one repo requires a package of another. This says what it
-//! takes from it: which of the producer's public definitions the consumer's
-//! files import or name, and which of the consumer's types implement or extend
-//! one. Those are the places a change to the producer's interface lands.
-//!
-//! Names are matched as names, with no type resolution. A definition reached
-//! only through a glob import, or re-exported under another name, is missed.
-//! Where a package defines one name more than once, the use goes to the
-//! definition whose path fits the import best, or to each of them if none does.
+//! Names are matched as names, with no type resolution. A definition reached only through a glob
+//! import, or re-exported under another name, is missed. Where a package defines one name more than
+//! once, the use goes to the definition whose path fits the import best, or to each of them if none
+//! does.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use serde::Serialize;
 
 use crate::links::{self, Ecosystem, Link, Packages};
 use crate::manifest::Workspace;
 use crate::map;
 use crate::symbols::{Lang, Parsed, Symbol};
-use crate::sync::print_table;
-
-/// Places listed in one cell of the table before the rest are only counted.
-const PLACES_SHOWN: usize = 3;
+use crate::text::{listed, print_table};
 
 /// Directories whose code exercises a package but is not part of it.
 const BESIDE_THE_PACKAGE: [&str; 2] = ["benches", "bench"];
@@ -32,13 +26,10 @@ const BESIDE_THE_PACKAGE: [&str; 2] = ["benches", "bench"];
 pub struct Seam {
     pub consumer: String,
     pub producer: String,
-    /// The package of the producer that the definition is in.
     pub package: String,
     pub name: String,
     pub kind: String,
-    /// Where the producer defines it.
     pub defined: Place,
-    /// Where the consumer imports or names it.
     pub used: Vec<Place>,
     /// The consumer's types that implement or extend it.
     pub implemented: Vec<Implementation>,
@@ -262,7 +253,6 @@ fn crossing<'a>(
 /// producer, package) to the count.
 type Offered = BTreeMap<[String; 3], usize>;
 
-/// Every seam in the workspace, and what each boundary's package offers.
 fn find(ws: &Workspace) -> Result<(Vec<Seam>, Offered)> {
     let lock = ws.lock()?;
     let scanned = links::scan_all(ws)?;
@@ -376,13 +366,9 @@ fn find(ws: &Workspace) -> Result<(Vec<Seam>, Offered)> {
     Ok((seams, sizes))
 }
 
-/// `monolit deps --seams [repo...]`: per boundary, the definitions that cross
-/// it, the most used first.
 pub fn seams(ws: &Workspace, only: &[String], json: bool) -> Result<()> {
     for repo in only {
-        if !ws.manifest.repos.contains_key(repo) {
-            bail!("{repo} is not a repo in this workspace");
-        }
+        ws.require(repo)?;
     }
     let (mut seams, sizes) = find(ws)?;
     let wanted = |consumer: &str, producer: &str| {
@@ -474,16 +460,6 @@ pub fn seams(ws: &Workspace, only: &[String], json: bool) -> Result<()> {
     Ok(())
 }
 
-/// The first few of `places`, and how many more there are.
-fn listed(places: impl Iterator<Item = String>) -> String {
-    let places: Vec<String> = places.collect();
-    let shown = places[..places.len().min(PLACES_SHOWN)].join(", ");
-    match places.len().saturating_sub(PLACES_SHOWN) {
-        0 => shown,
-        more => format!("{shown} and {more} more"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -569,13 +545,5 @@ mod tests {
             ["src/acme/models.py", "src/acme/legacy.py"],
             "re-exported from the top of the package: it could be either"
         );
-    }
-
-    #[test]
-    fn long_lists_of_places_are_cut_short() {
-        let places = |count: usize| (1..=count).map(|line| format!("a.rs:{line}"));
-        assert_eq!(listed(places(0)), "");
-        assert_eq!(listed(places(2)), "a.rs:1, a.rs:2");
-        assert_eq!(listed(places(5)), "a.rs:1, a.rs:2, a.rs:3 and 2 more");
     }
 }

@@ -1,9 +1,6 @@
 //! Keeps an IDE's list of git roots in step with the clones.
 //!
-//! IntelliJ shows a clone's git state only if `.idea/vcs.xml` maps its
-//! directory to Git; a clone that is not mapped looks like a folder of ignored
-//! files. With `[ide] intellij = true`, every clone gets a mapping. The file is
-//! the owner's: it is edited as text, so its formatting stays, and only the
+//! `.idea/vcs.xml` is the owner's: it is edited as text, so its formatting stays, and only the
 //! mappings monolit added itself (recorded in the lock) are ever taken out.
 
 use std::collections::BTreeSet;
@@ -17,11 +14,8 @@ use crate::manifest::{Lock, Mode, Workspace};
 
 const VCS: &str = ".idea/vcs.xml";
 const COMPONENT: &str = "name=\"VcsDirectoryMappings\"";
-/// How IntelliJ writes the project's own directory.
 const PROJECT_DIR: &str = "$PROJECT_DIR$";
 
-/// The `directory` IntelliJ would write for a path: relative to the project
-/// when the path is inside it.
 fn directory(root: &Path, path: &Path) -> String {
     match path.strip_prefix(root) {
         Ok(inside) => format!("{PROJECT_DIR}/{}", inside.to_string_lossy()),
@@ -41,14 +35,12 @@ fn mapping(directory: &str) -> String {
     format!("<mapping directory=\"{directory}\" vcs=\"Git\" />")
 }
 
-/// What to call a root when telling the user about it.
 fn label(directory: &str) -> &str {
     directory
         .strip_prefix(PROJECT_DIR)
         .map_or(directory, |inside| inside.trim_start_matches('/'))
 }
 
-/// The `directory` of every mapping in the file.
 fn directories(text: &str) -> BTreeSet<&str> {
     text.split("<mapping ")
         .skip(1)
@@ -60,7 +52,6 @@ fn directories(text: &str) -> BTreeSet<&str> {
         .collect()
 }
 
-/// The roots among `wanted` that the file does not map yet.
 fn unmapped_among(root: &Path, text: &str, wanted: &[String]) -> Vec<String> {
     let mapped: BTreeSet<String> = directories(text)
         .into_iter()
@@ -73,8 +64,6 @@ fn unmapped_among(root: &Path, text: &str, wanted: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Clones that IntelliJ does not treat as git roots, when the project has a
-/// `vcs.xml` to say so. Empty when there is no IntelliJ project here.
 pub fn unmapped(ws: &Workspace) -> BTreeSet<String> {
     let Ok(text) = fs::read_to_string(ws.root.join(VCS)) else {
         return BTreeSet::new();
@@ -97,9 +86,8 @@ fn clones(ws: &Workspace) -> Vec<String> {
         .collect()
 }
 
-/// The git roots the IDE should show: every clone, and in production mode
-/// every worktree of a clone as well. Prototype mode has one branch per repo,
-/// so a worktree there is not something to work in.
+/// Every clone, and in production mode every worktree of one. Prototype mode has one branch per
+/// repo, so a worktree there is not something to work in.
 fn wanted(ws: &Workspace) -> Vec<String> {
     let mut wanted = Vec::new();
     for name in clones(ws) {
@@ -119,14 +107,11 @@ fn wanted(ws: &Workspace) -> Vec<String> {
     wanted
 }
 
-/// Whether the workspace root is an IntelliJ project that lists its git roots.
 pub fn has_project(root: &Path) -> bool {
     root.join(VCS).is_file()
 }
 
-/// Give every root that is wanted a git mapping, and take out the mappings
-/// monolit added for roots that no longer are. Does nothing unless the manifest
-/// asks for it and the root is an IntelliJ project. Returns what changed, for printing.
+/// Returns what changed, for printing.
 pub fn sync_roots(ws: &Workspace, lock: &mut Lock) -> Result<Option<String>> {
     if !ws.manifest.ide.intellij || !ws.root.join(".idea").is_dir() {
         return Ok(None);
@@ -183,8 +168,7 @@ pub fn sync_roots(ws: &Workspace, lock: &mut Lock) -> Result<Option<String>> {
     Ok(Some(format!("ide: {} in {VCS}", changes.join(", "))))
 }
 
-/// `text` with a mapping for each of `directories` after the mappings already
-/// there, in the file's own indentation and line endings.
+/// New mappings go after the ones already there, in the file's own indentation and line endings.
 fn with_mappings(text: &str, directories: &[String]) -> String {
     let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let lines: Vec<&str> = text.split_inclusive('\n').collect();

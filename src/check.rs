@@ -1,14 +1,4 @@
 //! `monolit check`: each repo's own format, lint and type-check sequence.
-//!
-//! A check is whatever one shell command the manifest gives a repo. It is
-//! never guessed: a repo without one says so. It runs through the same runner
-//! as the tests (`testing`), so it is logged, timed and skipped the same way,
-//! but only for the repo that changed: a check is about a repo's own files.
-//!
-//! A check is right when it predicts what the repo's CI will say. monolit
-//! cannot prove that, so `--explain` puts the command beside what the repo
-//! declares for itself, `--confirm` records that a person compared them, and
-//! `status` says when what the repo declares has changed since.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, TryLockError};
@@ -28,15 +18,10 @@ use crate::snapshot;
 use crate::testing::{self, Kind, Outcome, Step};
 use crate::timings;
 
-/// What stands for the changed files in a check command.
 pub const FILES: &str = "{files}";
-/// Where each check came from and when it was confirmed, relative to the workspace root.
 const KNOWN: &str = ".monolit/checks.json";
-/// Where background checks keep their locks and results.
 const BACKGROUND: &str = ".monolit/checks";
-/// A command needs this many timed runs before it can count as slow.
 const RUNS_BEFORE_SLOW: usize = 3;
-/// The task and script names that say how a repo checks itself.
 const DECLARING_NAMES: [&str; 4] = ["check", "lint", "typecheck", "test"];
 const TASKFILES: [&str; 4] = [
     "Taskfile.yml",
@@ -47,21 +32,12 @@ const TASKFILES: [&str; 4] = [
 
 #[derive(Default)]
 pub struct Options {
-    /// Show what would run, and how long it is expected to take, without running anything.
     pub dry_run: bool,
-    /// Run checks even where they already passed in the repo's current state.
     pub force: bool,
-    /// Keep output in log files and print only the end of what failed.
     pub quiet: bool,
-    /// Do not rerun checks that already failed in the repo's current state.
     pub skip_known_failures: bool,
 }
 
-// ---- Running ----
-
-/// The files a repo's checkout changes against the point where it left
-/// upstream, plus its untracked files: what a check of "the changed files"
-/// should be handed. Deleted files are left out; there is nothing to check.
 fn changed_files(ws: &Workspace, repo: &str) -> Result<Vec<String>> {
     let dir = ws.root.join(repo);
     let upstream = format!("origin/{}", ws.tracked_branch(&ws.lock()?, repo)?);
@@ -72,8 +48,6 @@ fn changed_files(ws: &Workspace, repo: &str) -> Result<Vec<String>> {
         .collect())
 }
 
-/// Identifies everything a check's result depends on: the command and the
-/// repo's content.
 fn fingerprint(ws: &Workspace, repo: &str, command: &str) -> Result<String> {
     let state = testing::state(&ws.root.join(repo))?;
     testing::digest(&ws.root, &format!("check={command}\n{state}"))
@@ -81,9 +55,7 @@ fn fingerprint(ws: &Workspace, repo: &str, command: &str) -> Result<String> {
 
 pub fn require_repos(ws: &Workspace, repos: &[String]) -> Result<()> {
     for repo in repos {
-        if !ws.manifest.repos.contains_key(repo) {
-            bail!("{repo} is not a repo in this workspace");
-        }
+        ws.require(repo)?;
         if !git::is_repo(&ws.root.join(repo)) {
             bail!("{repo} is not cloned; run `monolit sync {repo}`");
         }
@@ -91,9 +63,6 @@ pub fn require_repos(ws: &Workspace, repos: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Run the check of each named repo, or of every repo with local changes that
-/// is not held. A repo whose check already passed in its current state is
-/// skipped unless `options.force`.
 pub fn check(ws: &Workspace, repos: &[String], options: &Options) -> Result<Outcome> {
     require_repos(ws, repos)?;
     let mut notes = Vec::new();
@@ -172,8 +141,6 @@ pub fn check(ws: &Workspace, repos: &[String], options: &Options) -> Result<Outc
     testing::conclude(ws, Kind::Check, &steps, &results, &mut record)
 }
 
-// ---- Knowing the check is the right one ----
-
 /// Where each repo's check came from, and when a person last confirmed it.
 #[derive(Default, Serialize, Deserialize)]
 struct Known {
@@ -183,7 +150,6 @@ struct Known {
 
 #[derive(Default, Serialize, Deserialize)]
 struct Provenance {
-    /// The suggestion that was accepted, if the command came from one.
     accepted: Option<Accepted>,
     confirmed: Option<Confirmed>,
 }
@@ -223,8 +189,7 @@ fn date(epoch: u64) -> String {
     snapshot::readable(epoch)[..10].to_string()
 }
 
-/// What a repo says about how it checks itself: the lines to show a person,
-/// and a hash of the files they come from.
+/// What a repo says about how it checks itself.
 struct Declared {
     lines: Vec<[String; 2]>,
     hash: String,
@@ -311,8 +276,7 @@ fn package_scripts(dir: &Path) -> Option<serde_json::Value> {
         .cloned()
 }
 
-/// The commands of a CI workflow's `run:` steps, one per line of each step.
-/// Read as text, so it needs no YAML parser and never fails.
+/// A CI workflow's `run:` steps. Read as text: no YAML parser, and it never fails.
 fn run_steps(workflow: &str) -> Vec<String> {
     let mut steps = Vec::new();
     let mut lines = workflow.lines().peekable();
@@ -343,7 +307,6 @@ fn run_steps(workflow: &str) -> Vec<String> {
     steps
 }
 
-/// The ids of the hooks in a pre-commit configuration.
 fn hook_ids(config: &str) -> Vec<String> {
     config
         .lines()
@@ -352,8 +315,8 @@ fn hook_ids(config: &str) -> Vec<String> {
         .collect()
 }
 
-/// A check the repo's own files point to, and what in them points to it.
-/// Offered to a person; never used unasked.
+/// A check the repo's own files point to, and what points to it. Offered to a person, never used
+/// unasked.
 fn suggestion(dir: &Path) -> Option<(String, String)> {
     let taskfile = TASKFILES
         .iter()
@@ -386,8 +349,6 @@ fn suggestion(dir: &Path) -> Option<(String, String)> {
     ))
 }
 
-/// `monolit check --explain [repo...]`: each repo's check beside what the repo
-/// declares for itself, for a person to compare.
 pub fn explain(ws: &Workspace, repos: &[String]) -> Result<()> {
     require_repos(ws, repos)?;
     let known = read_known(ws);
@@ -468,7 +429,6 @@ pub fn explain(ws: &Workspace, repos: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// `monolit check --accept <repo>`: write the suggested check into the manifest.
 pub fn accept(ws: &Workspace, repos: &[String]) -> Result<()> {
     require_named(repos, "--accept")?;
     require_repos(ws, repos)?;
@@ -493,8 +453,6 @@ pub fn accept(ws: &Workspace, repos: &[String]) -> Result<()> {
     write_known(ws, &known)
 }
 
-/// `monolit check --confirm <repo>`: a person has compared the check with
-/// what the repo declares, and it covers it.
 pub fn confirm(ws: &Workspace, repos: &[String]) -> Result<()> {
     require_named(repos, "--confirm")?;
     require_repos(ws, repos)?;
@@ -525,7 +483,6 @@ fn require_named(repos: &[String], flag: &str) -> Result<()> {
     Ok(())
 }
 
-/// One line per repo whose check was confirmed against files that have since changed.
 pub fn outdated_confirmations(ws: &Workspace) -> Vec<String> {
     let known = read_known(ws);
     let mut lines = Vec::new();
@@ -547,8 +504,6 @@ pub fn outdated_confirmations(ws: &Workspace) -> Vec<String> {
     }
     lines
 }
-
-// ---- After every turn, and in the background ----
 
 /// A check that runs outside any turn, because it takes too long to hold one.
 #[derive(Serialize, Deserialize)]
@@ -580,25 +535,21 @@ fn write_background(ws: &Workspace, repo: &str, state: &Background) -> Result<()
     .with_context(|| format!("cannot record the check of {repo}"))
 }
 
-/// Whether a background check of the repo is running: it holds the repo's lock
-/// for as long as it lives, and the operating system lets go of it if it dies.
+/// A background check holds the repo's lock while it lives; the operating system lets go of it if
+/// it dies.
 fn is_running(ws: &Workspace, repo: &str) -> bool {
     File::open(background_path(ws, repo, "lock"))
         .is_ok_and(|lock| matches!(lock.try_lock(), Err(TryLockError::WouldBlock)))
 }
 
-/// Whether the repo's check usually takes too long to run inside a turn.
-/// Until it has been timed a few times it counts as fast.
 fn is_slow(ws: &Workspace, repo: &str, command: &str) -> bool {
     let limit = ws.manifest.checks.slow_after_seconds as f64;
     timings::typical(ws, repo, Kind::Check, command)
         .is_some_and(|(runs, median)| runs >= RUNS_BEFORE_SLOW && median > limit)
 }
 
-/// What the after-turn hook runs. For each repo with local changes that is not
-/// held: a fast check runs now, and a new failure blocks the stop once. A slow check is
-/// started in the background and never holds the turn; its result blocks the
-/// stop once, at the end of the first turn after it finishes.
+/// The after-turn hook: a fast check runs now, a slow one in the background, and a new failure of
+/// either blocks the stop once.
 pub fn hook(ws: &Workspace) -> Result<ExitCode> {
     let record = testing::read_record(ws, Kind::Check);
     let mut failed = false;
@@ -655,8 +606,6 @@ pub fn hook(ws: &Workspace) -> Result<ExitCode> {
     Ok(ExitCode::from(2))
 }
 
-/// Start `monolit hook background-check <repo>` so that it outlives this
-/// process, and the turn and session that started it.
 fn start_background(ws: &Workspace, repo: &str) -> Result<()> {
     let exe = std::env::current_exe().context("cannot tell where monolit is installed")?;
     fs::create_dir_all(ws.root.join(BACKGROUND))?;
@@ -674,9 +623,7 @@ fn start_background(ws: &Workspace, repo: &str) -> Result<()> {
     Ok(())
 }
 
-/// What a background check runs: the repo's check, to completion, and once
-/// more if the repo changed while it ran and a turn ended meanwhile. One runs
-/// per repo at a time. It is never timed out and never killed by monolit.
+/// One runs per repo at a time, and monolit never times it out or kills it.
 pub fn background(ws: &Workspace, repo: &str) -> Result<()> {
     require_repos(ws, std::slice::from_ref(&repo.to_string()))?;
     let Some(command) = &ws.manifest.repos[repo].check else {
@@ -715,8 +662,6 @@ pub fn background(ws: &Workspace, repo: &str) -> Result<()> {
     }
 }
 
-/// What is going on in the background, one line per repo with something to say:
-/// a check that is running, or one that failed and has not been handed to Claude yet.
 pub fn background_lines(ws: &Workspace) -> Vec<String> {
     let now = snapshot::now();
     let mut lines = Vec::new();

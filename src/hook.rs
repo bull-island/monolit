@@ -1,8 +1,8 @@
-//! `monolit hook`: a Claude Code SessionStart hook that runs the ordinary safe sync.
+//! `monolit hook`: the Claude Code hooks: a snapshot and a sync as a session starts, checks after a
+//! turn.
 //!
-//! The hook is `async`, so the session starts without waiting on the network,
-//! and its output goes to the sync log rather than into the model's context
-//! (Claude Code adds a synchronous SessionStart hook's stdout to the context).
+//! The sync hook is `async`, so the session starts without waiting on the network, and its output
+//! goes to the sync log, not into the model's context.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -21,19 +21,14 @@ const MATCHER: &str = "startup|resume";
 /// What every command monolit writes contains; it is how `install` and `remove`
 /// recognise their own entry without adding fields Claude Code might reject.
 const MARKER: &str = "schedule run";
-/// The same, for the after-turn test hook.
+/// The after-turn test hook.
 const CHECK_MARKER: &str = "hook check";
-/// The same, for the after-turn guard against words that must stay out of the repos.
 const GUARD_MARKER: &str = "hook guard";
-/// The same, for the after-turn run of each changed repo's check.
+/// The after-turn run of each changed repo's check.
 const VERIFY_MARKER: &str = "hook verify";
-/// The same, for what a session is told as it starts.
 const SESSION_MARKER: &str = "hook session";
-/// The same, for prototype mode's refusal of new branches and worktrees.
 const BRANCH_MARKER: &str = "hook branch-guard";
-/// The same, for the mark each tool call leaves, which automatic syncs wait on.
 const ACTIVITY_MARKER: &str = "hook activity";
-/// The events monolit writes hooks for.
 const EVENTS: [&str; 3] = ["SessionStart", "Stop", "PreToolUse"];
 /// The workspace, as Claude Code tells every hook, and monolit as found on
 /// `PATH`: the settings file then works in any clone on any machine, so it can
@@ -46,7 +41,6 @@ pub fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
-/// The sync, in the workspace, failing rather than prompting, appending to the log.
 fn command() -> String {
     let env: Vec<String> = NO_PROMPT_ENV
         .iter()
@@ -58,8 +52,6 @@ fn command() -> String {
     )
 }
 
-/// The session-start group: the sync, in the background, and beside it what
-/// needs attention, whose few lines Claude Code adds to the session's context.
 fn entry(command: &str, session: &str) -> Value {
     json!({
         "matcher": MATCHER,
@@ -70,20 +62,17 @@ fn entry(command: &str, session: &str) -> Value {
     })
 }
 
-/// Snapshot, then print what needs attention. Its stdout is for the model;
-/// anything that goes wrong belongs in the log.
+/// Its stdout is for the model; anything that goes wrong belongs in the log.
 fn session_command() -> String {
     format!("cd {ROOT} && mkdir -p .monolit && {EXE} {SESSION_MARKER} 2>> {LOG}")
 }
 
-/// Run one of monolit's after-turn checks, named by its marker. Exit status 2
-/// is what tells Claude Code to keep the turn going, and it hands stderr to
-/// the model as the reason.
+/// Exit status 2 tells Claude Code to keep the turn going, and hands stderr to the model as the
+/// reason.
 fn after_turn_command(marker: &str) -> String {
     format!("cd {ROOT} && {EXE} {marker} 1>&2")
 }
 
-/// A `Stop` matcher group that runs one after-turn check.
 fn after_turn_entry(marker: &str) -> Value {
     json!({
         "hooks": [{ "type": "command", "command": after_turn_command(marker) }],
@@ -119,7 +108,6 @@ fn write_settings(path: &Path, settings: &Value) -> Result<()> {
     fs::write(path, text + "\n").with_context(|| format!("cannot write {}", path.display()))
 }
 
-/// The matcher groups of `event`, created if absent.
 fn groups<'a>(settings: &'a mut Value, event: &str) -> Result<&'a mut Vec<Value>> {
     let Some(root) = settings.as_object_mut() else {
         bail!("{SETTINGS} is not a JSON object; fix it first");
@@ -160,7 +148,7 @@ fn tidy(settings: &mut Value, untouched: &Value) {
     }
 }
 
-/// Drop monolit's handlers, and any matcher group they leave empty. Returns whether any went.
+/// Whether any went.
 fn remove_ours(groups: &mut Vec<Value>) -> bool {
     let mut removed = false;
     groups.retain_mut(|group| {
@@ -179,11 +167,8 @@ fn remove_ours(groups: &mut Vec<Value>) -> bool {
 /// Which hooks to install besides the session-start sync.
 #[derive(Default)]
 pub struct Install {
-    /// Run the tests after every turn and hand new failures back.
     pub test: bool,
-    /// Look for guarded words after every turn and fail the turn on any.
     pub guard: bool,
-    /// Run each changed repo's check after every turn, in the background if it is slow.
     pub check: bool,
 }
 
@@ -194,9 +179,7 @@ fn waits_for_quiet(ws: &Workspace) -> bool {
     spec.merge_default || !spec.hold_while_listening.is_empty()
 }
 
-/// Write the session-start sync, whichever after-turn hooks were asked for,
-/// and the hook the workspace's mode calls for, replacing earlier copies of
-/// all of them. Returns the settings file.
+/// Replaces earlier copies of monolit's hooks. Returns the settings file.
 fn write(ws: &Workspace, options: &Install) -> Result<PathBuf> {
     let Install { test, guard, check } = *options;
     let path = ws.root.join(SETTINGS);
@@ -236,7 +219,6 @@ fn write(ws: &Workspace, options: &Install) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// `monolit hook install`.
 pub fn install(ws: &Workspace, options: &Install) -> Result<()> {
     let Install { test, guard, check } = *options;
     let path = write(ws, options)?;
@@ -281,8 +263,8 @@ pub fn install(ws: &Workspace, options: &Install) -> Result<()> {
     Ok(())
 }
 
-/// Write the hooks again as they are installed now, so that they follow a
-/// change of mode. Returns whether any were installed to begin with.
+/// Writes the hooks again so that they follow a change of mode. Whether any were installed to begin
+/// with.
 pub fn reinstall(ws: &Workspace) -> Result<bool> {
     let settings = read_settings(&ws.root.join(SETTINGS))?;
     let commands: Vec<&str> = EVENTS
@@ -307,7 +289,6 @@ pub fn reinstall(ws: &Workspace) -> Result<bool> {
     Ok(true)
 }
 
-/// Remove the entries `install` added; everything else in the file stays.
 pub fn remove(ws: &Workspace) -> Result<()> {
     let path = ws.root.join(SETTINGS);
     let mut settings = read_settings(&path)?;
@@ -326,9 +307,8 @@ pub fn remove(ws: &Workspace) -> Result<()> {
     Ok(())
 }
 
-/// What the after-turn hook runs. A failure blocks the stop once per state:
-/// tests that already failed with nothing changed since are neither rerun nor
-/// reported again, so Claude is never held in a turn it cannot finish.
+/// The after-turn test hook. A failure blocks the stop once per state, so Claude is never held in a
+/// turn it cannot finish.
 pub fn check(ws: &Workspace) -> Result<ExitCode> {
     let options = Options {
         quiet: true,

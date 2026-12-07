@@ -1,9 +1,7 @@
 //! How long each repo's checks and tests take.
 //!
-//! Every run that actually executes appends one line to
-//! `.monolit/timings.jsonl`. `monolit timings` reads them back as a table: the
-//! dashboard is a table in the terminal, and `--json` is there for anything
-//! that wants to draw it.
+//! Every run that actually executes appends one line to `.monolit/timings.jsonl`; `monolit timings`
+//! reads them back as a table.
 
 use std::fs;
 use std::io::Write;
@@ -14,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use crate::git;
 use crate::manifest::Workspace;
 use crate::snapshot;
-use crate::sync::print_table;
 use crate::testing::{self, Kind};
+use crate::text::print_table;
 
 const FILE: &str = ".monolit/timings.jsonl";
 /// How far back the figures look, in runs of the current command.
@@ -28,13 +26,12 @@ struct Run {
     kind: String,
     /// A hash of the command, so a changed command starts a history of its own.
     command: String,
-    /// When the run started, in seconds since 1970.
+    /// Seconds since 1970.
     start: u64,
     seconds: f64,
     passed: bool,
 }
 
-/// One row of `monolit timings`.
 #[derive(Serialize)]
 struct Row {
     repo: String,
@@ -44,7 +41,7 @@ struct Row {
     median: Option<f64>,
     slowest: Option<f64>,
     last: Option<f64>,
-    /// When the last run started, in seconds since 1970.
+    /// Seconds since 1970.
     last_run: Option<u64>,
 }
 
@@ -58,7 +55,6 @@ pub fn stable_hash(command: &str) -> String {
     format!("{hash:016x}")
 }
 
-/// Record one run that executed.
 pub fn append(
     ws: &Workspace,
     repo: &str,
@@ -155,8 +151,6 @@ fn row(runs: &[Run], repo: &str, kind: Kind, command: &str) -> Row {
     }
 }
 
-/// `monolit timings`: one row per repo and kind that has a command, over the
-/// latest runs of the command it has now.
 pub fn timings(ws: &Workspace, json: bool) -> Result<()> {
     let runs = read(ws);
     let mut rows = Vec::new();

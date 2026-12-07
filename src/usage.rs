@@ -1,9 +1,7 @@
 //! Which commands get used, and by whom.
 //!
-//! Every run inside a workspace appends one line to `.monolit/usage.jsonl`:
-//! the command, the names of the options given (never a value), who ran it and
-//! whether it succeeded. `monolit usage` reads them back, so that whether a
-//! command earns its place is answered from a record and not from memory.
+//! Every run inside a workspace appends one line to `.monolit/usage.jsonl`: the command, the names
+//! of the options given (never a value), who ran it and whether it succeeded.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -17,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::manifest::{self, Workspace};
 use crate::snapshot;
-use crate::sync::print_table;
+use crate::text::{counted, print_table};
 
 const FILE: &str = ".monolit/usage.jsonl";
 /// Past this the older half of the record is dropped: months of use, even with
@@ -41,17 +39,14 @@ struct Run {
     with: Vec<String>,
     /// One of `CALLERS`.
     caller: String,
-    /// Whether it exited with status zero.
     ok: bool,
 }
 
-/// What was typed, as far as the record keeps it.
 pub struct Typed {
     command: String,
     with: Vec<String>,
 }
 
-/// The subcommands of a parsed command line, and the names of what it gave them.
 pub fn typed(mut definition: &clap::Command, mut matches: &ArgMatches) -> Typed {
     let mut words = Vec::new();
     while let Some((name, inner)) = matches.subcommand() {
@@ -79,9 +74,8 @@ pub fn typed(mut definition: &clap::Command, mut matches: &ArgMatches) -> Typed 
     }
 }
 
-/// A request for help, which clap answers before there is anything parsed:
-/// the subcommands are read off the arguments themselves. Reading a command's
-/// help is a use of that command worth knowing about.
+/// clap answers a request for help before anything is parsed, so the subcommands are read off the
+/// arguments themselves.
 pub fn asked_for_help(
     mut definition: &clap::Command,
     arguments: impl Iterator<Item = String>,
@@ -133,9 +127,8 @@ fn caller(command: &str) -> &'static str {
     }
 }
 
-/// Record one run, in the workspace the current directory is in. Never in the
-/// way of the command itself: outside a workspace, or when the record cannot
-/// be written, nothing happens.
+/// Never in the way of the command itself: outside a workspace, or when the record cannot be
+/// written, nothing happens.
 pub fn record(typed: &Typed, ok: bool) {
     if EVERY_TOOL_CALL.contains(&typed.command.as_str()) {
         return;
@@ -196,7 +189,6 @@ fn runnable(definition: &clap::Command, prefix: &str, names: &mut Vec<String>) {
     }
 }
 
-/// What one command's runs add up to.
 #[derive(Default)]
 struct Tally {
     by_caller: BTreeMap<String, usize>,
@@ -205,8 +197,6 @@ struct Tally {
     with: BTreeMap<String, usize>,
 }
 
-/// `monolit usage`: one row per command that was run, most used first, then
-/// the commands that never were.
 pub fn usage(ws: &Workspace, definition: &clap::Command, days: Option<u64>) -> Result<()> {
     let now = snapshot::now();
     let mut runs = read(ws);
@@ -216,7 +206,10 @@ pub fn usage(ws: &Workspace, definition: &clap::Command, days: Option<u64>) -> R
     }
     let Some(first) = runs.iter().map(|run| run.at).min() else {
         match days {
-            Some(days) => println!("nothing recorded in the last {}", plural(days, "day")),
+            Some(days) => println!(
+                "nothing recorded in the last {}",
+                counted(days as usize, "day")
+            ),
             None => println!(
                 "nothing recorded yet; every run of monolit in this workspace is added to {FILE}"
             ),
@@ -239,11 +232,7 @@ pub fn usage(ws: &Workspace, definition: &clap::Command, days: Option<u64>) -> R
     let mut commands: Vec<(&str, &Tally)> = tallies.iter().map(|(name, t)| (*name, t)).collect();
     commands.sort_by_key(|(name, tally)| (std::cmp::Reverse(total(tally)), *name));
 
-    println!(
-        "{}, the first {}",
-        plural(runs.len() as u64, "run"),
-        ago(first)
-    );
+    println!("{}, the first {}", counted(runs.len(), "run"), ago(first));
     let rows: Vec<[String; 9]> = commands
         .iter()
         .map(|(name, tally)| {
@@ -294,10 +283,6 @@ pub fn usage(ws: &Workspace, definition: &clap::Command, days: Option<u64>) -> R
         println!("\nnever run in that time: {}", unused.join(", "));
     }
     Ok(())
-}
-
-fn plural(count: u64, one: &str) -> String {
-    format!("{count} {one}{}", if count == 1 { "" } else { "s" })
 }
 
 #[cfg(test)]

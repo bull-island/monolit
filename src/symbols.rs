@@ -21,12 +21,9 @@ pub struct Symbol {
     pub public: bool,
 }
 
-/// What one parse of a source file yields.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Parsed {
-    /// What the file defines.
     pub symbols: Vec<Symbol>,
-    /// What it takes from other modules.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub uses: Vec<Use>,
     /// Which of its types implement or extend one from another module.
@@ -73,12 +70,10 @@ impl Lang {
     }
 }
 
-/// Whether `extract` understands this file type.
 pub fn supported(path: &str) -> bool {
     Lang::of(path).is_some()
 }
 
-/// The language a supported file is written in, as shown to readers.
 pub fn language(path: &str) -> Option<&'static str> {
     Lang::of(path).map(|lang| match lang {
         Lang::Rust => "Rust",
@@ -89,8 +84,7 @@ pub fn language(path: &str) -> Option<&'static str> {
     })
 }
 
-/// What `source` defines and takes from elsewhere. Unparseable input yields
-/// whatever could be recovered.
+/// Unparseable input yields whatever could be recovered.
 pub fn extract(path: &str, source: &[u8]) -> Parsed {
     let Some(lang) = Lang::of(path) else {
         return Parsed::default();
@@ -158,8 +152,6 @@ impl<'a> Collector<'a> {
             public,
         });
     }
-
-    // ---- Rust ----
 
     /// `visible` is false inside a module that is not itself public.
     fn rust(&mut self, parent: Node, scope: &str, visible: bool) {
@@ -266,8 +258,6 @@ impl<'a> Collector<'a> {
         false
     }
 
-    // ---- Python ----
-
     fn python(&mut self, parent: Node, class: Option<&str>) {
         let mut cursor = parent.walk();
         for child in parent.named_children(&mut cursor) {
@@ -343,8 +333,6 @@ impl<'a> Collector<'a> {
             );
         }
     }
-
-    // ---- TypeScript and JavaScript ----
 
     fn script(&mut self, parent: Node) {
         let mut cursor = parent.walk();
@@ -467,8 +455,6 @@ impl<'a> Collector<'a> {
             );
         }
     }
-
-    // ---- C and C++ ----
 
     fn cpp(&mut self, parent: Node, scope: &str) {
         let mut cursor = parent.walk();
@@ -594,7 +580,6 @@ fn inner_declarator(node: Node) -> Option<Node> {
         .or_else(|| node.named_child(0))
 }
 
-/// Whether a C/C++ declaration declares a function (as opposed to a variable).
 fn has_function_declarator(node: Node) -> bool {
     let mut current = node.child_by_field_name("declarator");
     while let Some(declarator) = current {

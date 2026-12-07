@@ -1,10 +1,6 @@
 //! `monolit guard`: words that must not get into a managed repo.
 //!
-//! The workspace tool's own name is the default: colleagues who do not use it
-//! should never meet it in a comment or a docstring. Only the lines a repo is
-//! about to gain are looked at, which are the lines its working tree adds to
-//! the point where it left upstream, plus its untracked files. Nothing else is
-//! read, and no line's text is ever printed.
+//! Only the lines a repo is about to gain are read, and no line's text is ever printed.
 
 use std::fs;
 use std::path::Path;
@@ -14,12 +10,11 @@ use anyhow::Result;
 
 use crate::git::{self, git};
 use crate::manifest::Workspace;
-use crate::sync::print_table;
+use crate::text::{self, print_table};
 
 /// Larger untracked files are data, not prose or code someone typed a name into.
 const MAX_UNTRACKED_BYTES: u64 = 1 << 20;
 
-/// A guarded word in a line a repo would gain.
 #[derive(Debug, PartialEq)]
 pub struct Hit {
     pub repo: String,
@@ -28,7 +23,6 @@ pub struct Hit {
     pub word: String,
 }
 
-/// The manifest's words in lower case, without blanks.
 fn words(ws: &Workspace) -> Vec<String> {
     ws.manifest
         .guard
@@ -39,7 +33,6 @@ fn words(ws: &Workspace) -> Vec<String> {
         .collect()
 }
 
-/// Every guarded word in the lines the workspace's repos would gain.
 pub fn scan(ws: &Workspace) -> Result<Vec<Hit>> {
     let words = words(ws);
     if words.is_empty() {
@@ -58,7 +51,6 @@ pub fn scan(ws: &Workspace) -> Result<Vec<Hit>> {
     Ok(hits)
 }
 
-/// How many guarded words the lines one repo would gain contain.
 pub fn count(ws: &Workspace, name: &str, upstream: &str) -> Result<usize> {
     let words = words(ws);
     if words.is_empty() {
@@ -164,12 +156,11 @@ fn rows(hits: &[Hit]) -> Vec<[String; 3]> {
         .collect()
 }
 
-/// "1 guarded word" or "3 guarded words".
 pub fn counted(count: usize) -> String {
-    format!("{count} guarded word{}", if count == 1 { "" } else { "s" })
+    text::counted(count, "guarded word")
 }
 
-/// Print every hit. Returns whether there was none.
+/// Whether there was no hit.
 pub fn guard(ws: &Workspace) -> Result<bool> {
     let hits = scan(ws)?;
     if hits.is_empty() {
@@ -184,9 +175,7 @@ pub fn guard(ws: &Workspace) -> Result<bool> {
     Ok(false)
 }
 
-/// What the after-turn hook runs. Any hit fails the turn: the rows go back to
-/// Claude, which cannot finish until the words are gone. The owner chose
-/// failing over warning; a word that must stay is his to allow in the manifest.
+/// The after-turn hook. Any hit fails the turn: the owner chose failing over warning.
 pub fn hook(ws: &Workspace) -> Result<ExitCode> {
     let hits = scan(ws)?;
     if hits.is_empty() {

@@ -1,11 +1,5 @@
 //! `monolit hold` and `monolit release`: keep the checks off a repo while its
 //! files are being changed.
-//!
-//! Work in progress leaves a repo half-written between one save and the next,
-//! and a check of that state fails for reasons that are not faults. A held
-//! repo is left out of the after-turn check, and out of `monolit check` unless
-//! it is named. Holds are per repo, so a repo whose work is finished is
-//! checked without waiting for work still going on in another.
 
 use std::fs;
 use std::io::ErrorKind;
@@ -28,7 +22,6 @@ pub fn is_held(ws: &Workspace, repo: &str) -> bool {
     path(ws, repo).exists()
 }
 
-/// What a skipped check says of a held repo.
 pub fn note(repo: &str) -> String {
     format!("{repo}: held, so not checked; `monolit release {repo}` when its work is done")
 }
@@ -64,7 +57,6 @@ pub fn release(ws: &Workspace, repos: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// One line per held repo, so a hold that outlived its work is seen.
 pub fn lines(ws: &Workspace) -> Vec<String> {
     let now = snapshot::now();
     ws.manifest

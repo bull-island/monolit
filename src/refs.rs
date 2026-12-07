@@ -9,14 +9,11 @@ use anyhow::{Context, Result, bail};
 
 use crate::git;
 use crate::manifest::Workspace;
-use crate::sync::print_table;
+use crate::text::print_table;
 
-/// Lines shown per repo before the rest are only counted.
 const MAX_LINES_PER_REPO: usize = 15;
-/// Longer lines, usually generated or minified files, are cut here.
 const MAX_LINE_CHARS: usize = 160;
 
-/// Print where `name` appears as a whole word: a count per repo, then the lines.
 pub fn refs(ws: &Workspace, name: &str) -> Result<()> {
     let mut found: Vec<(&str, Vec<String>)> = Vec::new();
     for repo in ws.manifest.repos.keys() {
@@ -60,7 +57,7 @@ pub fn refs(ws: &Workspace, name: &str) -> Result<()> {
     Ok(())
 }
 
-/// The `path:line:text` matches in one clone: tracked files and new ones not yet added.
+/// Tracked files and new ones not yet added.
 fn grep(ws: &Workspace, repo: &str, name: &str) -> Result<Vec<String>> {
     let dir = ws.root.join(repo);
     if !git::is_repo(&dir) {
@@ -109,7 +106,6 @@ fn kind(path: &str) -> u8 {
     }
 }
 
-/// `path:line:text` with the text trimmed and cut to a readable length.
 fn shorten(line: &str) -> String {
     let mut parts = line.splitn(3, ':');
     let (Some(path), Some(number), Some(text)) = (parts.next(), parts.next(), parts.next()) else {
