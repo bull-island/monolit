@@ -1,7 +1,7 @@
 # Changelog
 
-What each update changes, what a machine has to do after pulling it, and
-anything wanted back from that machine. Newest first.
+What each update changes and what a machine has to do after pulling it. Newest
+first.
 
 It is written so that a Claude Code session can be told "pull monolit and
 follow its changelog" and do the rest.
@@ -49,8 +49,24 @@ A session doing this keeps to three rules:
 - Commit and push nothing unless the owner asks, in a workspace or in the
   monolit clone.
 - This repository is public. Nothing that names, quotes or describes a private
-  repo goes into it: not into this file, a commit message or an issue. Where an
-  entry asks for a report, it says exactly what the report may hold.
+  repo goes into it: not into this file, a commit message or an issue. Nothing
+  is reported through it either: what a session finds stays in the session, or
+  goes where the owner says.
+
+## 2026-12-07, later
+
+### Changed
+
+- **Nothing is asked for through this file any more.** An entry says what
+  changed and what to do after updating. What one of the owner's machines has
+  to ask or tell another travels outside this repository: they share a private
+  folder for it.
+- **The request in the 2026-12-06 entry is closed.** It was answered under
+  "Reported" there. Its steps are gone, and the result stays.
+
+### After updating
+
+Nothing beyond the steps above.
 
 ## 2026-12-07
 
@@ -135,46 +151,12 @@ changed code on both sides of a dependency, were the consumer files that
 changed the ones the seams name? It reads `git log` and monolit's index, and
 spends no tokens.
 
-1. Find how ticket ids are written in commit subjects, and write a regular
-   expression for them, such as `[A-Z][A-Z0-9]+-[0-9]+`:
+That run has been made: its result is under "Reported".
 
-   ```sh
-   git -C <repo> log --format=%s -30
-   ```
-
-2. Run the scorer from the workspace:
-
-   ```sh
-   uv run --no-project ~/src/monolit/bench/score_seams.py . --ticket '<regex>' --since '12 months ago'
-   ```
-
-   - With no ticket ids in the commits, leave `--ticket` out. Commits are then
-     grouped by author and time, which is noisier.
-   - `python3`, 3.11 or later, can stand in for `uv run --no-project`.
-   - If the script stops, it says why. The usual reason is that step 3 above
-     was skipped.
-
-3. Show the owner the whole output. It names the repos, so it stays in the
-   session.
-
-4. If the owner asks for the result to be recorded, add it under "Reported"
-   below, and nothing more than this:
-
-   - How commits were grouped: by ticket id, and roughly what share of subjects
-     carry one, or by author and time.
-   - How many change sets touched more than one repo, and how many of those
-     touched no two repos with a dependency between them.
-   - One row for each boundary in the scorer's table, with a letter in place of
-     the two repo names:
-
-     | Boundary | Language | Sets | Hit | Seams: recall | Seams: precision | Importers: recall | Importers: precision | Passes |
-     |---|---|---|---|---|---|---|---|---|
-     | A | Python | 12 | 75% | 40% | 30% | 90% | 10% | yes |
-
-   A boundary passes if the seams' precision is at least 25% and at least twice
-   the importers', and the seams hit in at least 70% of its change sets. That
-   bar is a first guess, set before any real result. A boundary with a handful
-   of change sets proves little either way.
+A boundary passes if the seams' precision is at least 25% and at least twice
+the importers', and the seams hit in at least 70% of its change sets. That bar
+is a first guess, set before any real result. A boundary with a handful of
+change sets proves little either way.
 
 ### Reported
 

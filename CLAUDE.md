@@ -11,9 +11,9 @@ and what in it is unproven. Read it before proposing or adding features.
 `CHANGELOG.md` is how an update reaches the owner's other machines: a session
 there is told to pull and follow it. A push that changes what a machine must do
 after updating, or what its user would notice, gets an entry at the top: what
-changed, what to do after updating, and anything wanted back. The repo is
-public, so an entry says exactly what a report from a private workspace may
-hold.
+changed, and what to do after updating. It asks for nothing back. The repo is
+public, so a question for another machine and its answer travel outside it, in
+a folder the owner's machines share.
 
 ## Commands
 
