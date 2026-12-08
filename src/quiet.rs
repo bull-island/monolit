@@ -52,3 +52,39 @@ pub fn reason_to_wait(ws: &Workspace) -> Option<String> {
             format!("something is listening on port {port}, in `[sync] hold_while_listening`")
         })
 }
+
+/// When the current run of held automatic syncs began, in seconds since 1970.
+const HELD_SINCE: &str = ".monolit/held-since";
+
+pub enum Decision {
+    Move,
+    /// The reason, and when the hold began if an earlier run was held too.
+    Wait(String, Option<u64>),
+    /// Held for longer than `[sync] max_hold_hours`: the reason, and when the hold began.
+    Overdue(String, u64),
+}
+
+/// Whether an automatic sync may move checkouts. A hold that never lets up (an orphaned server on
+/// a held port, agents at work all day) would otherwise leave working branches behind for days.
+pub fn decide(ws: &Workspace) -> Decision {
+    let path = ws.root.join(HELD_SINCE);
+    let Some(reason) = reason_to_wait(ws) else {
+        let _ = fs::remove_file(&path);
+        return Decision::Move;
+    };
+    let now = snapshot::now();
+    let since: Option<u64> = fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| text.trim().parse().ok());
+    let Some(since) = since else {
+        let _ = fs::create_dir_all(ws.root.join(".monolit"));
+        let _ = fs::write(&path, now.to_string());
+        return Decision::Wait(reason, None);
+    };
+    if now.saturating_sub(since) < ws.manifest.sync.max_hold_hours * 3_600 {
+        return Decision::Wait(reason, Some(since));
+    }
+    // The clock starts again, so a hold that goes on lets one sync through a day, not every one.
+    let _ = fs::write(&path, now.to_string());
+    Decision::Overdue(reason, since)
+}

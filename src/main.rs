@@ -515,14 +515,31 @@ fn run(command: Command) -> Result<ExitCode> {
                             false
                         });
                     // An automatic sync moves checkouts only when nothing is at work on them.
-                    let wait = quiet::reason_to_wait(&ws);
-                    if let Some(reason) = &wait {
-                        println!("checkouts not moved: {reason}");
-                    }
+                    let (still, automatic) = match quiet::decide(&ws) {
+                        quiet::Decision::Move => (false, true),
+                        quiet::Decision::Wait(reason, since) => {
+                            match since {
+                                Some(since) => println!(
+                                    "checkouts not moved: {reason}; held since {}",
+                                    snapshot::readable(since)
+                                ),
+                                None => println!("checkouts not moved: {reason}"),
+                            }
+                            (true, true)
+                        }
+                        quiet::Decision::Overdue(reason, since) => {
+                            println!(
+                                "checkouts moved although {reason}: held since {}, longer than \
+                                 `[sync] max_hold_hours` allows",
+                                snapshot::readable(since)
+                            );
+                            (false, false)
+                        }
+                    };
                     let moves = sync::Moves {
                         rebase: false,
-                        still: wait.is_some(),
-                        automatic: true,
+                        still,
+                        automatic,
                     };
                     let code = run_sync(&ws, moves, false, &[])?;
                     return Ok(if saved { code } else { ExitCode::FAILURE });

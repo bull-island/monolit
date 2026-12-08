@@ -53,6 +53,31 @@ A session doing this keeps to three rules:
   is reported through it either: what a session finds stays in the session, or
   goes where the owner says.
 
+## 2026-12-08
+
+### Changed
+
+- **A merge of the default branch installs before its check.** When the merge
+  changes a lockfile or dependency manifest, the repo's new `install` key runs
+  first, and again after a rollback. A check run on stale dependencies used to
+  fail every merge that moved one.
+- **A hold cannot last for ever.** After `[sync] max_hold_hours` (default 24)
+  of automatic syncs held without a break, by `quiet_minutes` or
+  `hold_while_listening`, one moves checkouts anyway. A held run's log line
+  says since when.
+- **Drift behind the default branch is shown.** `status` gives a working
+  branch's distance from the default branch; `next`, and so the session-start
+  hook, names a branch 5 or more behind, or whose last merge was refused, with
+  its log.
+
+### After updating
+
+In each workspace with `merge_default = true`, give every repo that has a
+`check` and a lockfile an `install` under its `[repos.<name>]`: the command
+that brings its dependencies in line, as its own docs say (for `uv`, keep the
+dependency groups the check needs). Then `monolit next` shows any branch still
+behind.
+
 ## 2026-12-07, later
 
 ### Changed

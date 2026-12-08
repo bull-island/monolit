@@ -106,6 +106,22 @@ When the repo has a `check`, the merge must pass it, run on the files the merge
 changed, or it is rolled back too; the check's output is in
 `.monolit/logs/merge-check/<repo>.log`.
 
+A merge that changes a lockfile or a dependency manifest (`uv.lock`,
+`package-lock.json`, `Cargo.lock`, `pyproject.toml` and the like) runs the
+repo's `install` before its check, so the check does not fail on dependencies
+the merge has outgrown. If the merge is then rolled back, `install` runs again
+for the old code. Without an `install`, such a merge's row says which file it
+changed.
+
+```toml
+[repos.api]
+check = "uv run mypy {files}"
+install = "uv sync --all-groups"   # a plain `uv sync` drops dependency groups
+```
+
+While a merge stays refused, `monolit status` and `monolit next` say so, with
+the log, until one goes through.
+
 Rolling a merge back never costs work done while its check ran. Edits to files
 the merge did not touch stay where they are. If a file the merge changed has
 been edited since, or the branch has gained a commit or been left, the merge is
@@ -122,7 +138,14 @@ repo once its fetch is done, just before that checkout would move:
 merge_default = true
 quiet_minutes = 15                  # default: no agent tool use for this long
 hold_while_listening = [8080, 4200] # an app running from the clones
+max_hold_hours = 24                 # default: then move checkouts anyway, once
 ```
+
+A hold that never lets up, such as agents at work all day or a server left
+running on a held port, would leave working branches behind for days. Once
+automatic syncs have been held without a break for `max_hold_hours`, one moves
+checkouts anyway, then the clock starts again. A held run's log line says since
+when.
 
 When either `merge_default` or `hold_while_listening` is set, `monolit hook
 install` adds a `PreToolUse` hook that marks the workspace busy on each tool
@@ -165,8 +188,9 @@ It prints nothing, and exits zero, when all is well. In order, it reports:
 guarded words in a diff; a background check that is running or has failed;
 uncommitted work with no snapshot from the last hour; in prototype mode, work
 outside any unit; a copy that differs from the file it is copied from
-(artifacts with a `command` are not run to find out); a checkout that is behind
-with files changed on both sides; a lock that records another branch than
+(artifacts with a `command` are not run to find out); a working branch whose merge of the
+default branch was refused at the last sync, or that is 5 or more commits behind
+the default branch; a checkout that is behind with files changed on both sides; a lock that records another branch than
 `monolit.toml` names; in prototype mode, extra worktrees and branches; a check confirmed against an older CI setup; repos not yet cloned.
 
 `monolit hook install` makes every new or resumed Claude Code session open on

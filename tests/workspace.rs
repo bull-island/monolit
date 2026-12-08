@@ -4428,6 +4428,114 @@ fn a_merge_of_the_default_branch_that_fails_the_repos_check_is_rolled_back() {
 }
 
 #[test]
+fn a_merge_that_changes_a_lockfile_installs_before_its_check_and_a_refusal_is_reported() {
+    let (fixture, _) = working_on_dev();
+    // The check passes only once the dependencies installed match the lockfile.
+    set_repo_line(
+        &fixture,
+        "backend",
+        "check = \"cmp -s uv.lock ../installed\"",
+    );
+    fixture.push_upstream("backend", "uv.lock", "v2\n");
+
+    let output = monolit(&fixture.ws, &["sync", "backend"]);
+    assert!(
+        row(&output, "backend").contains(
+            "1 new on origin/main; merged, but the check failed, so the merge was rolled back; \
+             it changed uv.lock, and the repo has no `install` to run before its check; "
+        ),
+        "{output}"
+    );
+    let status = monolit(&fixture.ws, &["status"]);
+    assert!(
+        row(&status, "backend")
+            .contains("1 behind origin/main, last merge refused: the check failed after the merge"),
+        "{status}"
+    );
+    let next = monolit(&fixture.ws, &["next"]);
+    assert!(
+        next.contains(
+            "backend: 1 behind origin/main; the last sync's merge was refused \
+             (the check failed after the merge): .monolit/logs/merge-check/backend.log\n"
+        ),
+        "{next}"
+    );
+
+    set_repo_line(&fixture, "backend", "install = \"cp uv.lock ../installed\"");
+    let output = monolit(&fixture.ws, &["sync", "backend"]);
+    assert!(
+        row(&output, "backend").ends_with(
+            "merged 1 commit(s) from origin/main, dependencies installed, check passed, not pushed"
+        ),
+        "{output}"
+    );
+    assert_eq!(fixture.read("installed"), "v2\n");
+    assert!(
+        !monolit(&fixture.ws, &["next"]).contains("backend:"),
+        "a merge that went through clears the refusal"
+    );
+
+    // A check that fails after the install takes the dependencies back with the code.
+    let manifest = fixture.read("monolit.toml");
+    fs::write(
+        fixture.ws.join("monolit.toml"),
+        manifest.replace(
+            "check = \"cmp -s uv.lock ../installed\"",
+            "check = \"false\"",
+        ),
+    )
+    .unwrap();
+    fixture.push_upstream("backend", "uv.lock", "v3\n");
+    let output = monolit(&fixture.ws, &["sync", "backend"]);
+    assert!(
+        row(&output, "backend")
+            .contains("merged, but the check failed, so the merge was rolled back; "),
+        "{output}"
+    );
+    assert_eq!(fixture.read("installed"), "v2\n");
+}
+
+#[test]
+fn a_hold_that_never_lets_up_lets_one_automatic_sync_through_a_day() {
+    let (fixture, backend) = working_on_dev();
+    let start = 1_800_000_000;
+    let before = git(&backend, &["rev-parse", "HEAD"]);
+    fixture.push_upstream("backend", "NEWS.md", "news\n");
+    let busy_at = |now: u64| {
+        monolit_at(&fixture.ws, now - 60, &["hook", "activity"]);
+        monolit_at(&fixture.ws, now, &["schedule", "run"])
+    };
+
+    let first = busy_at(start);
+    assert!(
+        first.contains("checkouts not moved: an agent used a tool 1 minute ago"),
+        "{first}"
+    );
+    assert!(!first.contains("held since"), "{first}");
+    let later = busy_at(start + 2 * 3_600);
+    assert!(later.contains("; held since 2027-01-15 08:00\n"), "{later}");
+    assert_eq!(git(&backend, &["rev-parse", "HEAD"]), before);
+
+    let overdue = busy_at(start + 25 * 3_600);
+    assert!(
+        overdue.contains(
+            "checkouts moved although an agent used a tool 1 minute ago, under the 15 minute(s) \
+             `[sync] quiet_minutes` asks for: held since 2027-01-15 08:00, longer than \
+             `[sync] max_hold_hours` allows\n"
+        ),
+        "{overdue}"
+    );
+    assert!(
+        row(&overdue, "backend").ends_with("not pushed"),
+        "{overdue}"
+    );
+
+    // The clock starts again, so the next busy run waits.
+    let again = busy_at(start + 26 * 3_600);
+    assert!(again.contains("checkouts not moved"), "{again}");
+}
+
+#[test]
 fn taking_back_a_merge_never_costs_work_done_while_its_check_ran() {
     let (fixture, backend) = working_on_dev();
     // The check stands in for whoever is at work in the repo while a real one

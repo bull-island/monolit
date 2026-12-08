@@ -1,6 +1,7 @@
 //! `monolit sync` and `monolit status`: keeping every clone current with its upstream.
 
 use std::fs::{self, File, TryLockError};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -23,8 +24,8 @@ pub struct Moves {
     pub rebase: bool,
     /// Leave every checkout where it is: fetch and record only.
     pub still: bool,
-    /// Started by the timer or a hook, not by a person: before each checkout
-    /// moves, ask again whether the workspace is still quiet.
+    /// Before each checkout moves, ask again whether the workspace is still quiet. Off for a sync
+    /// a person started, and for one held longer than `[sync] max_hold_hours`.
     pub automatic: bool,
 }
 
@@ -249,12 +250,13 @@ fn sync_repo(
         "fetched; checkout not moved".to_string()
     } else {
         let mut summary = update_checkout(&dir, &branch, &upstream, moves.rebase)?;
-        let check = spec.check.as_deref().map(|command| MergeCheck {
-            command,
-            log: root.join(MERGE_LOGS).join(format!("{name}.log")),
-        });
+        let after = AfterMerge {
+            check: spec.check.as_deref(),
+            install: spec.install.as_deref(),
+            log: merge_log(ws, name),
+        };
         if ws.manifest.sync.merge_default
-            && let Some(merged) = merge_default_branch(&dir, &branch, check.as_ref())?
+            && let Some(merged) = merge_default_branch(&dir, &branch, &after)?
         {
             summary = format!("{summary}; {merged}");
         }
@@ -336,20 +338,19 @@ fn rebase_onto(dir: &Path, upstream: &str, behind: u32) -> Result<String> {
 
 /// `None` when the tracked branch is the default or already holds all of it. A merge, not a rebase,
 /// as the tracked branch may be pushed. One that conflicts is rolled back, one that fails the check
-/// is taken back where that costs no work done since, and nothing is pushed.
-fn merge_default_branch(
-    dir: &Path,
-    branch: &str,
-    check: Option<&MergeCheck>,
-) -> Result<Option<String>> {
+/// is taken back where that costs no work done since, and nothing is pushed. Whether the last merge
+/// was refused is kept beside the check's log, for `status` and `next`.
+fn merge_default_branch(dir: &Path, branch: &str, after: &AfterMerge) -> Result<Option<String>> {
     let default = git::default_branch(dir)?;
     if default == branch {
+        after.clear_refusal();
         return Ok(None);
     }
     let upstream = format!("origin/{default}");
     fast_forward_local_branch(dir, &default, &upstream);
     let new = git(dir, &["rev-list", "--count", &format!("HEAD..{upstream}")])?;
     if new == "0" {
+        after.clear_refusal();
         return Ok(None);
     }
     if git::current_branch(dir).as_deref() != Some(branch) {
@@ -364,40 +365,105 @@ fn merge_default_branch(
     }
     let before = git(dir, &["rev-parse", "HEAD"])?;
     let message = format!("Merge {upstream} into {branch}");
-    if git_ok(
+    if !git_ok(
         dir,
         &["merge", "--no-edit", "--quiet", "-m", &message, &upstream],
     ) {
-        let Some(check) = check else {
-            return Ok(Some(format!(
-                "merged {new} commit(s) from {upstream}, not pushed"
-            )));
-        };
-        let merged = git(dir, &["rev-parse", "HEAD"])?;
-        if check.passes(dir, &before)? {
-            return Ok(Some(format!(
-                "merged {new} commit(s) from {upstream}, check passed, not pushed"
-            )));
+        // A merge refused before it began (untracked files in the way) leaves no MERGE_HEAD.
+        if git_ok(dir, &["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]) {
+            git(dir, &["merge", "--abort"])?;
         }
-        let log = check.log.display();
-        return Ok(Some(match undo_merge(dir, branch, &before, &merged) {
-            None => format!(
-                "{new} new on {upstream}; merged, but the check failed, so the merge was rolled back; {log}"
-            ),
-            Some(in_the_way) => format!(
-                "{new} new on {upstream}; merged, but the check failed, and the merge was kept: \
-                 {in_the_way}; `git reset --keep {}` in the repo undoes it; {log}",
-                git::short(&before)
-            ),
-        }));
+        after.record_refusal("merging conflicted")?;
+        return Ok(Some(format!(
+            "{new} new on {upstream}; merging conflicted and was rolled back"
+        )));
     }
-    // A merge refused before it began (untracked files in the way) leaves no MERGE_HEAD.
-    if git_ok(dir, &["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]) {
-        git(dir, &["merge", "--abort"])?;
+    let merged = git(dir, &["rev-parse", "HEAD"])?;
+    let brought_in = changed_between(dir, &before, &merged)?;
+    let dependencies: Vec<String> = brought_in
+        .iter()
+        .filter(|path| is_dependency_file(path))
+        .cloned()
+        .collect();
+    let install = after.install.filter(|_| !dependencies.is_empty());
+    if after.check.is_none() && install.is_none() {
+        after.clear_refusal();
+        return Ok(Some(format!(
+            "merged {new} commit(s) from {upstream}, not pushed"
+        )));
     }
-    Ok(Some(format!(
-        "{new} new on {upstream}; merging conflicted and was rolled back"
-    )))
+    let mut log = after.open_log()?;
+    let failed = if let Some(install) = install
+        && !run_logged(dir, install, &mut log)?
+    {
+        "installing its dependencies"
+    } else if let Some(check) = after.check
+        && !passes(dir, check, &brought_in, &mut log)?
+    {
+        "the check"
+    } else {
+        after.clear_refusal();
+        let installed = if install.is_some() {
+            ", dependencies installed"
+        } else {
+            ""
+        };
+        let checked = if after.check.is_some() {
+            ", check passed"
+        } else {
+            ""
+        };
+        return Ok(Some(format!(
+            "merged {new} commit(s) from {upstream}{installed}{checked}, not pushed"
+        )));
+    };
+    after.record_refusal(&format!("{failed} failed after the merge"))?;
+    let mut summary = match undo_merge(dir, branch, &before, &merged) {
+        None => {
+            if let Some(install) = install {
+                // The dependencies go back with the code, or every later run fails on them.
+                run_logged(dir, install, &mut log)?;
+            }
+            format!(
+                "{new} new on {upstream}; merged, but {failed} failed, so the merge was rolled back"
+            )
+        }
+        Some(in_the_way) => format!(
+            "{new} new on {upstream}; merged, but {failed} failed, and the merge was kept: \
+             {in_the_way}; `git reset --keep {}` in the repo undoes it",
+            git::short(&before)
+        ),
+    };
+    if after.install.is_none() && !dependencies.is_empty() {
+        summary.push_str(&format!(
+            "; it changed {}, and the repo has no `install` to run before its check",
+            listed(dependencies)
+        ));
+    }
+    Ok(Some(format!("{summary}; {}", after.log.display())))
+}
+
+/// Files whose change means the installed dependencies no longer match the code. Lockfiles, and the
+/// manifests that tools without one install from.
+fn is_dependency_file(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    matches!(
+        name,
+        "Cargo.lock"
+            | "package.json"
+            | "package-lock.json"
+            | "npm-shrinkwrap.json"
+            | "pnpm-lock.yaml"
+            | "yarn.lock"
+            | "bun.lock"
+            | "bun.lockb"
+            | "pyproject.toml"
+            | "uv.lock"
+            | "poetry.lock"
+            | "Pipfile.lock"
+            | "go.sum"
+            | "Gemfile.lock"
+    ) || (name.starts_with("requirements") && name.ends_with(".txt"))
 }
 
 /// Takes back the merge monolit has just made, unless that would cost work done since: a check can
@@ -452,53 +518,87 @@ fn edited_since_merge(dir: &Path, before: &str, merged: &str) -> Vec<String> {
 
 const MERGE_LOGS: &str = ".monolit/logs/merge-check";
 
-struct MergeCheck<'a> {
-    command: &'a str,
+fn merge_log(ws: &Workspace, name: &str) -> PathBuf {
+    ws.root.join(MERGE_LOGS).join(format!("{name}.log"))
+}
+
+/// Why the last merge of the default branch into `name` was refused, and its log relative to the
+/// workspace, until a merge goes through.
+pub fn merge_refused(ws: &Workspace, name: &str) -> Option<(String, PathBuf)> {
+    let log = Path::new(MERGE_LOGS).join(format!("{name}.log"));
+    let reason = fs::read_to_string(ws.root.join(&log).with_extension("refused")).ok()?;
+    Some((reason.trim().to_string(), log))
+}
+
+/// What runs once the default branch has merged.
+struct AfterMerge<'a> {
+    check: Option<&'a str>,
+    install: Option<&'a str>,
     log: PathBuf,
 }
 
-impl MergeCheck<'_> {
-    fn passes(&self, dir: &Path, before: &str) -> Result<bool> {
-        let command = if self.command.contains(FILES) {
-            // Only what the merge brought in: untracked files are not its doing.
-            let changed = git(
-                dir,
-                &[
-                    "diff",
-                    "--name-only",
-                    "--no-renames",
-                    "-z",
-                    before,
-                    "HEAD",
-                    "--",
-                ],
-            )?;
-            let files: Vec<String> = changed
-                .split('\0')
-                .filter(|path| !path.is_empty() && dir.join(path).is_file())
-                .map(quote)
-                .collect();
-            if files.is_empty() {
-                return Ok(true);
-            }
-            self.command.replace(FILES, &files.join(" "))
-        } else {
-            self.command.to_string()
-        };
+impl AfterMerge<'_> {
+    fn open_log(&self) -> Result<File> {
         if let Some(logs) = self.log.parent() {
             fs::create_dir_all(logs)?;
         }
-        let log = File::create(&self.log)
-            .with_context(|| format!("cannot write {}", self.log.display()))?;
-        let status = Command::new("sh")
-            .args(["-c", &command])
-            .current_dir(dir)
-            .stdout(log.try_clone()?)
-            .stderr(log)
-            .status()
-            .with_context(|| format!("cannot run {command:?}"))?;
-        Ok(status.success())
+        File::create(&self.log).with_context(|| format!("cannot write {}", self.log.display()))
     }
+
+    fn record_refusal(&self, reason: &str) -> Result<()> {
+        if let Some(logs) = self.log.parent() {
+            fs::create_dir_all(logs)?;
+        }
+        let path = self.log.with_extension("refused");
+        fs::write(&path, format!("{reason}\n"))
+            .with_context(|| format!("cannot write {}", path.display()))
+    }
+
+    fn clear_refusal(&self) {
+        let _ = fs::remove_file(self.log.with_extension("refused"));
+    }
+}
+
+fn changed_between(dir: &Path, from: &str, to: &str) -> Result<Vec<String>> {
+    let changed = git(
+        dir,
+        &["diff", "--name-only", "--no-renames", "-z", from, to, "--"],
+    )?;
+    Ok(changed
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
+/// `{files}` in the check becomes what the merge brought in: untracked files are not its doing.
+fn passes(dir: &Path, check: &str, brought_in: &[String], log: &mut File) -> Result<bool> {
+    let command = if check.contains(FILES) {
+        let files: Vec<String> = brought_in
+            .iter()
+            .filter(|path| dir.join(path).is_file())
+            .map(|path| quote(path))
+            .collect();
+        if files.is_empty() {
+            return Ok(true);
+        }
+        check.replace(FILES, &files.join(" "))
+    } else {
+        check.to_string()
+    };
+    run_logged(dir, &command, log)
+}
+
+fn run_logged(dir: &Path, command: &str, log: &mut File) -> Result<bool> {
+    writeln!(log, "$ {command}")?;
+    let status = Command::new("sh")
+        .args(["-c", command])
+        .current_dir(dir)
+        .stdout(log.try_clone()?)
+        .stderr(log.try_clone()?)
+        .status()
+        .with_context(|| format!("cannot run {command:?}"))?;
+    Ok(status.success())
 }
 
 fn fast_forward_local_branch(dir: &Path, branch: &str, upstream: &str) {

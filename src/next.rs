@@ -14,6 +14,9 @@ use crate::status::{self, RepoStatus};
 use crate::text::{counted, counted_as};
 use crate::unit;
 
+/// A working branch this far behind the default branch is drifting: CI on it tests old code.
+const DRIFT_COMMITS: u32 = 5;
+
 /// More than this is a list nobody reads.
 const MAX_LINES: usize = 8;
 
@@ -91,6 +94,28 @@ fn everything(ws: &Workspace) -> Result<Vec<String>> {
             names(&relocked),
             relocked.join(" ")
         ));
+    }
+    for status in &cloned {
+        let Some((default, behind)) = &status.behind_default else {
+            continue;
+        };
+        if let Some((reason, log)) = &status.merge_refused {
+            lines.push(format!(
+                "{}: {behind} behind origin/{default}; the last sync's merge was refused ({reason}): {}",
+                status.name,
+                log.display()
+            ));
+        } else if *behind >= DRIFT_COMMITS {
+            let remedy = if ws.manifest.sync.merge_default {
+                format!("`monolit sync {}` merges it", status.name)
+            } else {
+                format!("`git merge origin/{default}` in the repo merges it")
+            };
+            lines.push(format!(
+                "{}: {behind} behind origin/{default}: {remedy}",
+                status.name
+            ));
+        }
     }
     for status in &cloned {
         if !status.both_sides.is_empty() {

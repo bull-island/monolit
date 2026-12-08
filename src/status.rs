@@ -2,7 +2,7 @@
 //! writing anything.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
@@ -14,6 +14,7 @@ use crate::ide;
 use crate::links;
 use crate::manifest::{Mode, Workspace};
 use crate::snapshot;
+use crate::sync;
 use crate::text::{counted, print_table};
 use crate::unit;
 
@@ -42,6 +43,11 @@ pub struct RepoStatus {
     /// Files changed both upstream and locally since the two parted: where a
     /// rebase or merge could conflict. A forecast from file names alone.
     pub both_sides: Vec<String>,
+    /// For a working branch other than the remote's default: that default, and how many of its
+    /// commits the branch lacks. Its own upstream can be level while this grows for days.
+    pub behind_default: Option<(String, u32)>,
+    /// Why the last sync's merge of the default branch was refused, and its log.
+    pub merge_refused: Option<(String, PathBuf)>,
     pub guarded: usize,
     /// The IDE project at the top level does not list the clone as a git root,
     /// and monolit has not been asked to keep that list.
@@ -61,6 +67,12 @@ impl RepoStatus {
         }
         if self.behind > 0 {
             parts.push(format!("{} behind {upstream}", self.behind));
+        }
+        if let Some((default, behind)) = &self.behind_default {
+            parts.push(format!("{behind} behind origin/{default}"));
+        }
+        if let Some((reason, _)) = &self.merge_refused {
+            parts.push(format!("last merge refused: {reason}"));
         }
         if self.dirty {
             parts.push("uncommitted changes".to_string());
@@ -131,6 +143,17 @@ pub fn inspect(ws: &Workspace) -> Result<Vec<(String, Option<RepoStatus>)>> {
             let latest = snapshot::latest(ws, name)?;
             Some(now.saturating_sub(snapshot::epoch_of(&latest.id)?))
         });
+        let behind_default = remote_default(&dir)
+            .filter(|default| *default != tracked && branch.as_deref() == Some(tracked.as_str()))
+            .and_then(|default| {
+                let count = git(
+                    &dir,
+                    &["rev-list", "--count", &format!("HEAD..origin/{default}")],
+                )
+                .ok()?;
+                Some((default, count.parse().ok()?))
+            })
+            .filter(|(_, behind)| *behind > 0);
         let both_sides = if behind > 0 {
             both_sides(&dir, &upstream)?
         } else {
@@ -149,6 +172,8 @@ pub fn inspect(ws: &Workspace) -> Result<Vec<(String, Option<RepoStatus>)>> {
                 branches: extra_branches(&dir, &tracked, branch.as_deref())?,
                 locked_branch,
                 both_sides,
+                behind_default,
+                merge_refused: sync::merge_refused(ws, name),
                 guarded: guard::count(ws, name, &upstream)?,
                 not_an_ide_root: outside_ide.contains(name),
                 branch,
@@ -185,8 +210,22 @@ fn extra_branches(dir: &Path, tracked: &str, current: Option<&str>) -> Result<Ve
 
 /// The remote's default branch, when a local copy of it holds no commit that
 /// the remote's lacks: a clone keeps it from being made, and it holds no work.
-/// Read only, so unlike `git::default_branch` it never records `origin/HEAD`.
 fn idle_default_branch(dir: &Path) -> Option<String> {
+    let default = remote_default(dir)?;
+    let own = git(
+        dir,
+        &[
+            "rev-list",
+            "--count",
+            &format!("origin/{default}..{default}"),
+        ],
+    )
+    .ok()?;
+    (own == "0").then_some(default)
+}
+
+/// Read only, so unlike `git::default_branch` it never records `origin/HEAD`.
+fn remote_default(dir: &Path) -> Option<String> {
     let head = git(
         dir,
         &[
@@ -197,9 +236,7 @@ fn idle_default_branch(dir: &Path) -> Option<String> {
         ],
     )
     .ok()?;
-    let default = head.strip_prefix("origin/")?.to_string();
-    let own = git(dir, &["rev-list", "--count", &format!("{head}..{default}")]).ok()?;
-    (own == "0").then_some(default)
+    Some(head.strip_prefix("origin/")?.to_string())
 }
 
 fn both_sides(dir: &Path, upstream: &str) -> Result<Vec<String>> {
@@ -312,6 +349,15 @@ pub fn status(ws: &Workspace, verbose: bool) -> Result<()> {
             "files changed on both sides are where a rebase could conflict; \
              this goes by file names only"
         );
+    }
+    for status in &cloned {
+        if let Some((_, log)) = &status.merge_refused {
+            println!(
+                "{}: the refused merge's output is in {}",
+                status.name,
+                log.display()
+            );
+        }
     }
     if cloned.iter().any(|status| status.snapshot_is_stale()) {
         println!("`monolit snapshot` saves the uncommitted work now");

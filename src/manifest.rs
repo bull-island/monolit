@@ -54,6 +54,8 @@ pub struct SyncSpec {
     /// An automatic sync leaves checkouts alone while any of these local ports is listening.
     pub hold_while_listening: Vec<u16>,
     pub quiet_minutes: u64,
+    /// After an automatic sync has been held this long without a break, it moves checkouts anyway.
+    pub max_hold_hours: u64,
 }
 
 impl Default for SyncSpec {
@@ -62,6 +64,7 @@ impl Default for SyncSpec {
             merge_default: false,
             hold_while_listening: Vec::new(),
             quiet_minutes: 15,
+            max_hold_hours: 24,
         }
     }
 }
@@ -266,6 +269,9 @@ pub struct RepoSpec {
     pub test: Option<String>,
     /// One shell command run from the repo's root. `{files}` in it becomes the changed files.
     pub check: Option<String>,
+    /// Brings the repo's dependencies in line with its lockfiles, run before `check` when a merged
+    /// default branch changed one: a check run against the old dependencies fails for that alone.
+    pub install: Option<String>,
 }
 
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
