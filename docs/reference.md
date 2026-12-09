@@ -64,7 +64,8 @@ ripgrep-based tools (Claude Code's Grep included) still search them.
 | `schedule install [--every MIN]` / `status` / `remove` | Snapshot and sync on a timer in the background (macOS). |
 | `hook install [--test] [--check] [--guard]` / `remove` | Snapshot and sync when a Claude Code session starts; with `--test`, `--check` or `--guard`, run that after every turn. |
 | `map` | Regenerate the code map from the lock. |
-| `find <name>` | File, line and signature of matching definitions, across all repos, including local branches and uncommitted work. |
+| `find <name>` | File, line and signature of matching definitions, and the decision records whose title matches, across all repos, including local branches and uncommitted work. |
+| `adrs [repo...]` | Every architecture decision record, or those of the named repos, with date and status, newest first. |
 | `refs <name>` | Every use of a name across all repos, counted per repo. Whole-word text search of the working trees. |
 | `deps [--suggest]` | Which repos depend on which, and how far each git pin is behind. `--suggest` lists what could be tidied. |
 | `deps --seams [--json] [repo...]` | What crosses each boundary: the definitions of one repo that another imports, implements or extends, and where. |
@@ -656,7 +657,8 @@ monolit feature finish orders-v2     # after merging
 Every sync writes three layers, so an agent pays only for what it needs:
 
 1. **Index** in the top-level `CLAUDE.md`: one row per repo saying what it is,
-   how the repos connect, and four lines, each tied to the moment it applies
+   how the repos connect, a line per repo that keeps architecture decision
+   records, and four lines, each tied to the moment it applies
    (before creating a branch, before ending a turn, before starting an agent,
    after adding a repo). Always in context, so it is kept small: how to build
    and test a repo is in its repo map, and the rest is in `monolit --help`.
@@ -717,6 +719,44 @@ build = "make build"
 test = "make test"
 check = "make lint"
 ```
+
+### Decision records
+
+A map also collects each repo's architecture decision records (ADRs): the
+Markdown files, at any depth, under `docs/adr/`, `docs/adrs/`,
+`docs/decisions/`, `doc/adr/`, `adr/`, `adrs/`, `architecture/decisions/` or a
+top-level `decisions/`. A README, an index, a template (`template.md`,
+`0000-template.md`), or any file whose name is all capitals without a digit
+(`CLAUDE.md`, `MANIFESTO.md`) describes the folder and is skipped. Only the
+first 60 lines are read, links are not followed, and a record is read again
+only when its content changes. For each:
+
+- **date**: a `YYYY-MM-DD` at the start of the file name, else from a `Date:`
+  line, written that way or as "January 5, 2026", else none;
+- **title**: front matter's `title:`, else the first `# ` heading, else the file
+  name;
+- **status**: the first word of the line under a `## Status` heading, or of a
+  `Status:` line, if it is Proposed, Accepted, Superseded, Deprecated, Rejected
+  or Obsolete (Draft is shown as Proposed, Approved as Accepted); else unknown.
+
+They are shown in three places:
+
+- the index gets one line per repo that has any, naming the folder, and saying
+  so when it is not `docs/adr/`:
+  `` `orders/`: 2 ADRs in `docs/adr/` (newest 2026-11-03) ``;
+- that repo's rule file gets the same as a "Decisions" fact;
+- `monolit find <word>` lists the records whose title contains the word, after
+  the definitions, as `path: decision (date, status): title`, and
+  `monolit adrs [repo...]` lists them all in that form, newest first.
+
+`adrs` is a command of its own, like `find` and `refs`, rather than a flag: it
+answers a different question from any existing command, and takes repos the
+way `deps --seams` does. Like `find`, it sees records added or changed on a
+local branch or in the working tree.
+
+Each rule file also has a "Who works here" section: the authors of the year of history before the mapped commit,
+most commits first, with the directories each works in most. A `.mailmap` at the workspace root (git's own format; `[map] mailmap = "<path>"` names another file)
+joins a person's addresses and GitHub logins under one name; an identity mapped to a name ending in `[bot]` is left out.
 
 ## Which commands get used
 

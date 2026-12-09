@@ -4,6 +4,7 @@
 //! records which repos belong (`monolit.toml`), which commits they were last
 //! synced at (`monolit.lock`), and a generated code map for coding agents.
 
+mod adr;
 mod artifact;
 mod check;
 mod detect;
@@ -19,6 +20,7 @@ mod manifest;
 mod map;
 mod mode;
 mod next;
+mod people;
 mod quiet;
 mod refs;
 mod schedule;
@@ -55,7 +57,9 @@ When to reach for what:
   monolit check             after changing code: each changed repo's own format, lint and type checks
   monolit test              after changing code: the tests of the repos the change reaches, and of
                             those that depend on them; `--quiet` prints only what failed
-  monolit find <name>       where a definition is, in any repo, without searching the source
+  monolit find <name>       where a definition is, in any repo, without searching the source;
+                            also the decision records whose title contains it
+  monolit adrs [repo]       the architecture decision records, with date and status, newest first
   monolit refs <name>       before changing or removing a definition: every use of the name
   monolit deps              which repo takes which package from which other repo
   monolit deps --suggest    dependency clean-ups; present them as suggestions, do not act unasked
@@ -146,10 +150,15 @@ enum Command {
     },
     /// Regenerate the code map from the commits in monolit.lock
     Map,
-    /// Find definitions by name across every repo
+    /// Find definitions by name, and decision records by title, across every repo
     Find {
-        /// Case-insensitive substring of the definition's name
+        /// Case-insensitive substring of the definition's name or the decision's title
         query: String,
+    },
+    /// List the architecture decision records of every repo, or of those named, newest first
+    Adrs {
+        /// Only these repos
+        repos: Vec<String>,
     },
     /// Find every use of a name across every repo, including uncommitted work
     Refs {
@@ -590,6 +599,7 @@ fn run(command: Command) -> Result<ExitCode> {
         Command::Guard => {}
         Command::Map => map::map(&Workspace::discover()?)?,
         Command::Find { query } => map::find(&Workspace::discover()?, &query)?,
+        Command::Adrs { repos } => map::adrs(&Workspace::discover()?, &repos)?,
         Command::Refs { name } => refs::refs(&Workspace::discover()?, &name)?,
         Command::Feature { command } => run_feature(&Workspace::discover()?, command)?,
         Command::Deps { suggest: true, .. } => suggest::suggest(&Workspace::discover()?)?,

@@ -53,6 +53,28 @@ A session doing this keeps to three rules:
   is reported through it either: what a session finds stays in the session, or
   goes where the owner says.
 
+## 2026-12-09
+
+### Changed
+
+- **The map lists architecture decision records.** Each repo's ADRs (in
+  `docs/adr/`, `adrs/`, `decisions/` and the other usual folders) are read for
+  a date, a title and a status. The generated `CLAUDE.md` block gains one line
+  per repo that has any, naming the folder and the newest date; the repo's
+  rule file says the same.
+- **`monolit adrs [repo...]` lists them**, newest first, and `monolit find`
+  matches their titles as well as definitions, labelled `decision`.
+- **Each repo's rule file says who works there**: the authors of the year of
+  history before the mapped commit and where each works most, with a
+  `.mailmap` (`[map] mailmap`, default `.mailmap` at the workspace root)
+  joining a person's addresses; bots are left out.
+- **The symbol index has a new version.** Until the map is rebuilt, `find` and
+  `deps --seams` refuse the old one and say to run `monolit map`.
+
+### After updating
+
+Nothing beyond the steps above: step 3, `monolit map`, writes the new index.
+
 ## 2026-12-08
 
 ### Changed

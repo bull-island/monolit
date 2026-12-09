@@ -11,15 +11,17 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::adr::{self, Adr};
 use crate::detect::{self, RepoInfo};
 use crate::git::{self, Tree};
 use crate::links::{self, Packages};
 use crate::manifest::{Lock, LockEntry, Mode, RepoSpec, Workspace};
+use crate::people::{self, Contributor};
 use crate::symbols::{self, Parsed, Symbol};
 use crate::text::{counted, counted_as};
 
 /// Bump when what is extracted from a file changes, so caches written by older versions are discarded.
-const CACHE_VERSION: u32 = 3;
+const CACHE_VERSION: u32 = 4;
 /// Larger files are almost always generated or vendored; they are listed but not parsed.
 const MAX_SOURCE_BYTES: usize = 512 * 1024;
 /// Roughly 2,000 tokens of layout per repo.
@@ -38,6 +40,8 @@ struct Cache {
     /// The commit the files were read from.
     commit: String,
     files: BTreeMap<String, CachedFile>,
+    #[serde(default)]
+    adrs: Vec<Adr>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -54,6 +58,7 @@ struct MappedRepo<'a> {
     files: BTreeMap<String, String>,
     cache: Cache,
     packages: Packages,
+    people: Vec<Contributor>,
     parsed: usize,
     reused: usize,
 }
@@ -91,6 +96,7 @@ pub fn map(ws: &Workspace) -> Result<()> {
     let artifacts = &ws.manifest.artifacts;
 
     let mut rows = Vec::new();
+    let mut decisions = Vec::new();
     for (name, repo) in &mapped {
         let connections = links::describe_for(name, &links, artifacts);
         fs::write(
@@ -99,6 +105,8 @@ pub fn map(ws: &Workspace) -> Result<()> {
         )
         .with_context(|| format!("cannot write the rule file for {name}"))?;
         rows.push(index_row(name, &repo.info));
+        decisions
+            .extend(adr::summary(&repo.cache.adrs).map(|summary| format!("`{name}/`: {summary}")));
     }
     remove_stale_rules(&rules_dir, &mapped.keys().copied().collect())?;
     if rows.is_empty() {
@@ -109,6 +117,7 @@ pub fn map(ws: &Workspace) -> Result<()> {
         &ws.root,
         &rows,
         &links::describe_all(&links, artifacts),
+        &decisions,
         ws.manifest.workspace.mode,
     )?;
     let parsed: usize = mapped.values().map(|repo| repo.parsed).sum();
@@ -126,12 +135,14 @@ fn map_repo<'a>(
     spec: &RepoSpec,
     entry: &'a LockEntry,
 ) -> Result<MappedRepo<'a>> {
-    let mut tree = Tree::open(&ws.root.join(name), &entry.commit)?;
+    let dir = ws.root.join(name);
+    let mut tree = Tree::open(&dir, &entry.commit)?;
     let previous = load_cache(ws, name);
     let mut cache = Cache {
         version: CACHE_VERSION,
         commit: entry.commit.clone(),
         files: BTreeMap::new(),
+        adrs: Vec::new(),
     };
     let (mut parsed, mut reused) = (0, 0);
 
@@ -155,6 +166,7 @@ fn map_repo<'a>(
         };
         cache.files.insert(path, file);
     }
+    cache.adrs = read_adrs(&mut tree, &previous.adrs)?;
     let cache_json = serde_json::to_string(&cache).context("cannot serialise the symbol cache")?;
     fs::write(cache_path(ws, name), cache_json)
         .with_context(|| format!("cannot write the symbol cache for {name}"))?;
@@ -163,11 +175,37 @@ fn map_repo<'a>(
         entry,
         info: detect::detect(&mut tree, name, spec),
         packages: links::scan(&mut tree),
+        people: people::contributors(&dir, &entry.commit, &ws.root.join(&ws.manifest.map.mailmap))?,
         files: tree.files().clone(),
         cache,
         parsed,
         reused,
     })
+}
+
+/// Each decision record at the commit; one whose blob is unchanged is taken from the last map.
+fn read_adrs(tree: &mut Tree, previous: &[Adr]) -> Result<Vec<Adr>> {
+    let found: Vec<(String, String)> = tree
+        .files()
+        .iter()
+        .filter(|(path, _)| adr::folder(path).is_some())
+        .map(|(path, blob)| (path.clone(), blob.clone()))
+        .collect();
+    let mut adrs = Vec::new();
+    for (path, blob) in found {
+        let known = previous
+            .iter()
+            .find(|adr| adr.path == path && adr.blob == blob);
+        adrs.push(match known {
+            Some(adr) => adr.clone(),
+            None => adr::parse(
+                &path,
+                &blob,
+                &String::from_utf8_lossy(&tree.read_blob(&blob)?),
+            ),
+        });
+    }
+    Ok(adrs)
 }
 
 fn parse(path: &str, source: &[u8]) -> Parsed {
@@ -183,9 +221,17 @@ fn parse(path: &str, source: &[u8]) -> Parsed {
 /// An index from another version is an error: answering from the few files that differ would look
 /// like an answer about the whole repo.
 pub fn current(ws: &Workspace, lock: &Lock, name: &str) -> Result<BTreeMap<String, Parsed>> {
+    Ok(current_cache(ws, lock, name)?
+        .files
+        .into_iter()
+        .map(|(path, file)| (path, file.parsed))
+        .collect())
+}
+
+fn current_cache(ws: &Workspace, lock: &Lock, name: &str) -> Result<Cache> {
     let dir = ws.root.join(name);
     if !lock.repos.contains_key(name) || !git::is_repo(&dir) {
-        return Ok(BTreeMap::new());
+        return Ok(Cache::default());
     }
     let mut cache = load_cache(ws, name);
     if cache.version != CACHE_VERSION {
@@ -199,15 +245,14 @@ pub fn current(ws: &Workspace, lock: &Lock, name: &str) -> Result<BTreeMap<Strin
             "cannot compare {name} with the commit its symbol index was made at; `monolit map` makes a new one"
         )
     })?;
-    Ok(cache
-        .files
-        .into_iter()
-        .map(|(path, file)| (path, file.parsed))
-        .collect())
+    Ok(cache)
 }
 
 fn overlay_working_tree(dir: &Path, commit: &str, cache: &mut Cache) -> Result<()> {
     for path in git::changed_since(dir, commit)? {
+        if adr::folder(&path).is_some() {
+            overlay_adr(dir, &path, &mut cache.adrs);
+        }
         if !symbols::supported(&path) {
             continue;
         }
@@ -228,6 +273,13 @@ fn overlay_working_tree(dir: &Path, commit: &str, cache: &mut Cache) -> Result<(
         }
     }
     Ok(())
+}
+
+fn overlay_adr(dir: &Path, path: &str, adrs: &mut Vec<Adr>) {
+    adrs.retain(|adr| adr.path != path);
+    if let Ok(text) = fs::read(dir.join(path)) {
+        adrs.push(adr::parse(path, "", &String::from_utf8_lossy(&text)));
+    }
 }
 
 fn cache_dir(ws: &Workspace) -> PathBuf {
@@ -289,6 +341,11 @@ fn render_rule(name: &str, repo: &MappedRepo, connections: &[String], with_layou
             .collect();
         facts.push(format!("- Read first: {}", docs.join(", ")));
     }
+    if let Some(summary) = adr::summary(&repo.cache.adrs) {
+        facts.push(format!(
+            "- Decisions: {summary}; `monolit adrs {name}` lists them."
+        ));
+    }
     facts.push(format!(
         "- Mapped at upstream commit `{}`; work on a local branch since then is not reflected here, but `monolit find` sees it.",
         git::short(&entry.commit)
@@ -307,6 +364,7 @@ fn render_rule(name: &str, repo: &MappedRepo, connections: &[String], with_layou
             bullets.join("\n")
         )
     };
+    let people_section = render_people(&repo.people);
     let layout_section = if with_layout {
         let (lines, detailed) = layout(&repo.files, &repo.cache);
         let intro = if detailed {
@@ -321,9 +379,44 @@ fn render_rule(name: &str, repo: &MappedRepo, connections: &[String], with_layou
     format!(
         "---\npaths:\n  - \"{name}/**\"\n---\n\
          <!-- Generated by `monolit map`. Do not edit: the next sync overwrites this file. -->\n\
-         # `{name}/` repo map\n\n{}\n\n{}\n\n{connections}{layout_section}",
+         # `{name}/` repo map\n\n{}\n\n{}\n\n{connections}{people_section}{layout_section}",
         info.description,
         facts.join("\n"),
+    )
+}
+
+/// Commit counts show who knows the code, not who decides about it, and the section says so.
+fn render_people(people: &[Contributor]) -> String {
+    if people.is_empty() {
+        return String::new();
+    }
+    let lines: Vec<String> = people
+        .iter()
+        .take(people::SHOWN)
+        .map(|person| {
+            let areas: Vec<String> = person
+                .areas
+                .iter()
+                .map(|area| format!("`{area}`"))
+                .collect();
+            format!(
+                "- {}: {}, mostly in {}",
+                person.name,
+                counted(person.commits, "commit"),
+                areas.join(", ")
+            )
+        })
+        .collect();
+    let more = people.len().saturating_sub(people::SHOWN);
+    let more = if more > 0 {
+        format!("\n- ... and {}", counted(more, "other author"))
+    } else {
+        String::new()
+    };
+    format!(
+        "## Who works here\n\nAuthors in the year before the mapped commit, most commits first. \
+         Commits show who knows the code, not who decides about it.\n\n{}{more}\n\n",
+        lines.join("\n")
     )
 }
 
@@ -567,16 +660,21 @@ fn index_row(name: &str, info: &RepoInfo) -> String {
 }
 
 /// Replaces the previous block and leaves everything the user wrote around it untouched.
-fn write_index(root: &Path, rows: &[String], connections: &[String], mode: Mode) -> Result<()> {
-    let connections = if connections.is_empty() {
-        String::new()
-    } else {
-        let bullets: Vec<String> = connections.iter().map(|line| format!("- {line}")).collect();
-        format!(
-            "How the repos connect (a change on one side can require a change on the other):\n\n{}\n\n",
-            bullets.join("\n")
-        )
-    };
+fn write_index(
+    root: &Path,
+    rows: &[String],
+    connections: &[String],
+    decisions: &[String],
+    mode: Mode,
+) -> Result<()> {
+    let connections = bulleted(
+        "How the repos connect (a change on one side can require a change on the other):",
+        connections,
+    );
+    let decisions = bulleted(
+        "Architecture decision records (`monolit adrs <repo>` lists them; `monolit find` matches their titles):",
+        decisions,
+    );
     // Text here sits in an agent's context on every turn, so there is little of
     // it: the table, the connections, and four lines, each tied to the moment
     // it applies. Everything else is in `monolit --help`.
@@ -589,7 +687,7 @@ fn write_index(root: &Path, rows: &[String], connections: &[String], mode: Mode)
          | Repo | Stack | What it is |\n\
          |---|---|---|\n\
          {}\n\n\
-         {connections}\
+         {connections}{decisions}\
          - Before creating a branch or worktree: this workspace is in {} mode: {}.\n\
          - Before ending a turn that changed code: run `monolit check`, then `monolit test`; \
          they run only what the change reaches and skip what already passed.\n\
@@ -619,52 +717,110 @@ fn write_index(root: &Path, rows: &[String], connections: &[String], mode: Mode)
     fs::write(&path, updated).with_context(|| format!("cannot write {}", path.display()))
 }
 
+fn bulleted(intro: &str, lines: &[String]) -> String {
+    if lines.is_empty() {
+        return String::new();
+    }
+    let bullets: Vec<String> = lines.iter().map(|line| format!("- {line}")).collect();
+    format!("{intro}\n\n{}\n\n", bullets.join("\n"))
+}
+
 pub fn find(ws: &Workspace, query: &str) -> Result<()> {
     let needle = query.to_lowercase();
     let lock = ws.lock()?;
     let mut indexed_files = 0;
-    let mut hits = Vec::new();
+    let (mut hits, mut decisions) = (Vec::new(), Vec::new());
     for name in ws.manifest.repos.keys() {
-        let files = current(ws, &lock, name)?;
-        indexed_files += files.len();
-        for (path, file) in &files {
-            for symbol in &file.symbols {
-                let lower = symbol.name.to_lowercase();
-                if !lower.contains(&needle) {
-                    continue;
-                }
-                let exact = lower == needle || lower.rsplit([':', '.']).next() == Some(&needle);
-                // Qualified names (`Item::new`) are not visible in the signature alone.
-                let text = match symbol.signature.contains(&symbol.name) {
-                    true => symbol.signature.clone(),
-                    false => format!("{}: {}", symbol.name, symbol.signature),
-                };
-                hits.push((!exact, format!("{name}/{path}"), symbol.line, text));
-            }
-        }
+        let cache = current_cache(ws, &lock, name)?;
+        indexed_files += cache.files.len() + cache.adrs.len();
+        hits.extend(symbol_hits(name, &cache, &needle));
+        decisions.extend(
+            cache
+                .adrs
+                .iter()
+                .filter(|adr| adr.title.to_lowercase().contains(&needle))
+                .map(|adr| adr::describe(name, adr)),
+        );
     }
     if indexed_files == 0 {
         bail!("no symbol index yet; run `monolit sync` (or `monolit map`) first");
     }
-    if hits.is_empty() {
+    if hits.is_empty() && decisions.is_empty() {
         println!(
-            "no definition matching {query:?}; `monolit refs {query}` finds uses of a name as text"
+            "no definition or decision matching {query:?}; `monolit refs {query}` finds uses of a name as text"
         );
         return Ok(());
     }
 
     hits.sort();
-    for (_, path, line, text) in hits.iter().take(MAX_FIND_RESULTS) {
-        println!("{path}:{line}: {text}");
-    }
-    if hits.len() > MAX_FIND_RESULTS {
-        println!(
-            "... {} more; narrow the query",
-            hits.len() - MAX_FIND_RESULTS
-        );
-    }
+    let definitions = hits
+        .into_iter()
+        .map(|(_, path, line, text)| format!("{path}:{line}: {text}"));
+    print_capped(definitions.collect());
+    decisions.sort();
+    print_capped(decisions);
     if std::env::current_dir().is_ok_and(|cwd| cwd != ws.root) {
         println!("(paths are relative to {})", ws.root.display());
+    }
+    Ok(())
+}
+
+/// Definitions whose name contains `needle`, exact matches first once sorted.
+fn symbol_hits(name: &str, cache: &Cache, needle: &str) -> Vec<(bool, String, usize, String)> {
+    let mut hits = Vec::new();
+    for (path, file) in &cache.files {
+        for symbol in &file.parsed.symbols {
+            let lower = symbol.name.to_lowercase();
+            if !lower.contains(needle) {
+                continue;
+            }
+            let exact = lower == needle || lower.rsplit([':', '.']).next() == Some(needle);
+            // Qualified names (`Item::new`) are not visible in the signature alone.
+            let text = match symbol.signature.contains(&symbol.name) {
+                true => symbol.signature.clone(),
+                false => format!("{}: {}", symbol.name, symbol.signature),
+            };
+            hits.push((!exact, format!("{name}/{path}"), symbol.line, text));
+        }
+    }
+    hits
+}
+
+fn print_capped(lines: Vec<String>) {
+    for line in lines.iter().take(MAX_FIND_RESULTS) {
+        println!("{line}");
+    }
+    if lines.len() > MAX_FIND_RESULTS {
+        println!(
+            "... {} more; narrow the query",
+            lines.len() - MAX_FIND_RESULTS
+        );
+    }
+}
+
+/// Every decision record of the named repos, or of all of them, newest first.
+pub fn adrs(ws: &Workspace, repos: &[String]) -> Result<()> {
+    let lock = ws.lock()?;
+    for name in repos {
+        ws.require(name)?;
+    }
+    let mut listed = 0;
+    for name in ws.manifest.repos.keys() {
+        if !repos.is_empty() && !repos.contains(name) {
+            continue;
+        }
+        let mut found = current_cache(ws, &lock, name)?.adrs;
+        adr::sort(&mut found);
+        listed += found.len();
+        for adr in &found {
+            println!("{}", adr::describe(name, adr));
+        }
+    }
+    if listed == 0 {
+        println!(
+            "no decision records found in {}; run `monolit map` if some were added since",
+            adr::folder_list()
+        );
     }
     Ok(())
 }

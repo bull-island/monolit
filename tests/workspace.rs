@@ -919,6 +919,42 @@ fn schedule_installs_reports_and_removes_a_launchd_agent() {
     assert!(output.starts_with("no scheduled sync"), "{output}");
 }
 
+#[test]
+fn the_workspace_mailmap_names_authors_and_drops_bots() {
+    let fixture = Fixture::synced();
+    fs::write(
+        fixture.ws.join(".mailmap"),
+        "Tess Ter <fixture@example.invalid>\n",
+    )
+    .unwrap();
+    monolit(&fixture.ws, &["map"]);
+    let backend = fixture.read(".claude/rules/monolit-backend.md");
+    assert!(backend.contains("- Tess Ter: "), "{backend}");
+
+    fs::write(
+        fixture.ws.join(".mailmap"),
+        "Fixture [bot] <fixture@example.invalid>\n",
+    )
+    .unwrap();
+    monolit(&fixture.ws, &["map"]);
+    let backend = fixture.read(".claude/rules/monolit-backend.md");
+    assert!(!backend.contains("## Who works here"), "{backend}");
+
+    fs::create_dir_all(fixture.ws.join("private")).unwrap();
+    fs::rename(
+        fixture.ws.join(".mailmap"),
+        fixture.ws.join("private/mailmap"),
+    )
+    .unwrap();
+    append(
+        &fixture.ws.join("monolit.toml"),
+        "\n[map]\nmailmap = \"private/mailmap\"\n",
+    );
+    monolit(&fixture.ws, &["map"]);
+    let backend = fixture.read(".claude/rules/monolit-backend.md");
+    assert!(!backend.contains("## Who works here"), "{backend}");
+}
+
 /// Ask for the per-repo listing of files and definitions, which is off by default.
 fn map_with_layout(fixture: &Fixture) -> String {
     append(&fixture.ws.join("monolit.toml"), "\n[map]\nlayout = true\n");
@@ -1206,7 +1242,10 @@ fn find_searches_every_repo_and_puts_exact_matches_first() {
     assert!(lines.contains(&"shared-lib/src/model.rs:14: Item::new: pub fn new(id: u64, name: &str, quantity: u32) -> Self"));
     assert!(lines.contains(&"backend/src/routes.rs:33: pub fn list_items() -> Vec<Item>"));
 
-    assert!(monolit(&fixture.ws, &["find", "nosuchthing"]).contains("no definition matching"));
+    assert!(
+        monolit(&fixture.ws, &["find", "nosuchthing"])
+            .contains("no definition or decision matching")
+    );
 }
 
 #[test]
@@ -1287,6 +1326,98 @@ fn find_sees_local_branches_edits_and_new_files() {
     assert!(monolit(&fixture.ws, &["find", "scratchpad"]).contains("frontend/src/scratch.ts:1:"));
     assert!(monolit(&fixture.ws, &["find", "draft_route"]).contains("backend/src/routes.rs:"));
     assert!(!monolit(&fixture.ws, &["find", "item"]).contains("py-client/src/py_client/models.py"));
+}
+
+/// A synced workspace plus `orders`, with ADRs in `docs/adr/`, and `handbook`, with them in `decisions/`.
+fn with_decisions() -> Fixture {
+    let fixture = Fixture::synced();
+    fixture.add_repo(
+        "orders",
+        &[
+            ("README.md", "# orders\n\nOrder service.\n"),
+            (
+                "docs/adr/2026-11-03-store-orders-in-postgres.md",
+                "# Store orders in Postgres\n\n## Status\n\nAccepted (ORD-12)\n\n## Context\n",
+            ),
+            (
+                "docs/adr/0002-queue.md",
+                "---\ntitle: Queue order events\n---\n\nStatus: Proposed\n",
+            ),
+            ("docs/adr/README.md", "# Decisions\n\nIndex.\n"),
+        ],
+    );
+    fixture.add_repo(
+        "handbook",
+        &[
+            ("README.md", "# handbook\n\nCompany practices.\n"),
+            (
+                "decisions/drop-rfcs.md",
+                "---\ntitle: Drop RFCs for ADRs\n---\n\nDate: 2023-03-24\n\n## Status\n\nSuperseded by the next one\n",
+            ),
+            ("decisions/ADR-TEMPLATE.md", "# Title\n\n## Status\n\nProposed\n"),
+        ],
+    );
+    monolit(&fixture.ws, &["sync"]);
+    fixture
+}
+
+#[test]
+fn decision_records_are_listed_in_the_map_by_adrs_and_by_find() {
+    let fixture = with_decisions();
+
+    let index = fixture.read("CLAUDE.md");
+    assert!(
+        index.contains(
+            "Architecture decision records (`monolit adrs <repo>` lists them; `monolit find` matches their titles):\n\n\
+             - `handbook/`: 1 ADR in `decisions/`, not in `docs/adr/` (newest 2023-03-24)\n\
+             - `orders/`: 2 ADRs in `docs/adr/` (newest 2026-11-03)\n\n"
+        ),
+        "{index}"
+    );
+    let orders = fixture.read(".claude/rules/monolit-orders.md");
+    assert!(
+        orders.contains("- Decisions: 2 ADRs in `docs/adr/` (newest 2026-11-03); `monolit adrs orders` lists them.\n"),
+        "{orders}"
+    );
+    let backend = fixture.read(".claude/rules/monolit-backend.md");
+    assert!(!backend.contains("- Decisions:"), "{backend}");
+
+    assert_eq!(
+        monolit(&fixture.ws, &["adrs"]),
+        "handbook/decisions/drop-rfcs.md: decision (2023-03-24, Superseded): Drop RFCs for ADRs\n\
+         orders/docs/adr/2026-11-03-store-orders-in-postgres.md: decision (2026-11-03, Accepted): Store orders in Postgres\n\
+         orders/docs/adr/0002-queue.md: decision (undated, Proposed): Queue order events\n"
+    );
+    assert!(
+        monolit(&fixture.ws, &["adrs", "backend"]).starts_with("no decision records found in ")
+    );
+    assert!(
+        !monolit_output(&fixture.ws, &["adrs", "nosuchrepo"])
+            .status
+            .success()
+    );
+
+    assert_eq!(
+        monolit(&fixture.ws, &["find", "postgres"]),
+        "orders/docs/adr/2026-11-03-store-orders-in-postgres.md: decision (2026-11-03, Accepted): Store orders in Postgres\n"
+    );
+    // A definition and a decision can both match; definitions come first.
+    let found = monolit(&fixture.ws, &["find", "item"]);
+    assert!(
+        found.starts_with("frontend/src/api/types.ts:4: interface Item\n"),
+        "{found}"
+    );
+
+    // An ADR written but not yet pushed is seen, as uncommitted code is.
+    fs::write(
+        fixture.clone_dir("orders").join("docs/adr/0003-shard.md"),
+        "# Shard the orders table\n",
+    )
+    .unwrap();
+    assert!(
+        monolit(&fixture.ws, &["adrs", "orders"])
+            .ends_with("orders/docs/adr/0003-shard.md: decision (undated, status unknown): Shard the orders table\n")
+    );
 }
 
 const BRIEF: &str = "# Orders v2\n\n## Summary\n\nAdds an orders endpoint and shows it in the UI.\n\n## backend\n\nNew `GET /orders` route.\n\n## Notes\n\nprivate notes\n";
@@ -2903,6 +3034,11 @@ fn the_map_says_how_the_repos_connect() {
         "## Connections to other repos\n\n- Depends on `shared-lib/` for `shared-lib` (git pin `{pinned}` in `backend/Cargo.toml`). A change there reaches this repo only when the pin is moved.\n"
     );
     assert!(backend.contains(&depends), "{backend}");
+    assert!(backend.contains("## Who works here\n\n"), "{backend}");
+    assert!(
+        backend.contains("- Fixture Author: 1 commit, mostly in `(root)`, `src`, `src/bin`\n"),
+        "{backend}"
+    );
     assert!(
         backend.contains("- Generates the `openapi` artifact (`cat README.md`)"),
         "{backend}"
