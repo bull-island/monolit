@@ -4,6 +4,19 @@ Written 2026-12-02 by the agent that built most of it, at the owner's request,
 so that the next agent does not assume the project is proven. These are
 judgements, not facts. Revise them when evidence arrives.
 
+## Remit
+
+Set by the owner on 2026-12-14:
+
+> monolit lets a coding agent work safely and effectively across a company's many
+> separate repos, and carry one feature through several of them, with nothing added
+> to the repos and nothing asked of anyone else.
+
+The first half is what the week of use showed being used. Carrying one feature
+through several repos is the half without evidence yet; the trial of a
+feature in worktrees, below, is its test. A proposed feature that serves
+neither half is outside the remit.
+
 ## Verdict
 
 Worth trying. Not yet proven. Trial on a real workspace is the verdict, and

@@ -5,6 +5,12 @@ workspace. `README.md` is the front page: pictures first, little text.
 `docs/reference.md` describes every command and holds the roadmap; read its
 Roadmap section before starting new work.
 
+The remit, set by the owner: monolit lets a coding agent work safely and
+effectively across a company's many separate repos, and carry one feature
+through several of them, with nothing added to the repos and nothing asked of
+anyone else. Weigh a proposed feature against it; one that serves neither half
+does not belong.
+
 `OPINIONS.md` is a frank assessment of whether the project is worth building,
 and what in it is unproven. Read it before proposing or adding features.
 

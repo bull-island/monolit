@@ -7,6 +7,11 @@
 </p>
 
 <p align="center">
+  monolit lets a coding agent work safely and effectively across a company's many separate repos,<br>
+  and carry one feature through several of them, with nothing added to the repos and nothing asked of anyone else.
+</p>
+
+<p align="center">
   <a href="#install">Install</a> ·
   <a href="#see-it-work">See it work</a> ·
   <a href="#commands">Commands</a> ·
