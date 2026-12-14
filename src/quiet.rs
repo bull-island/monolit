@@ -9,6 +9,7 @@ use anyhow::{Context, Result};
 
 use crate::manifest::Workspace;
 use crate::snapshot;
+use crate::usage;
 
 /// When an agent last used a tool in the workspace, in seconds since 1970.
 const ACTIVITY: &str = ".monolit/activity";
@@ -36,20 +37,24 @@ fn listening(port: u16) -> bool {
     TcpStream::connect_timeout(&address, PORT_TIMEOUT).is_ok()
 }
 
-pub fn reason_to_wait(ws: &Workspace) -> Option<String> {
+/// Why an automatic sync should wait: a word for the usage record, and the reason in full.
+pub fn reason_to_wait(ws: &Workspace) -> Option<(&'static str, String)> {
     let spec = &ws.manifest.sync;
     if let Some(age) = since_activity(ws).filter(|age| *age < spec.quiet_minutes * 60) {
-        return Some(format!(
+        let reason = format!(
             "an agent used a tool {} ago, under the {} minute(s) `[sync] quiet_minutes` asks for",
             snapshot::age(age),
             spec.quiet_minutes
-        ));
+        );
+        return Some(("held: an agent at work", reason));
     }
     spec.hold_while_listening
         .iter()
         .find(|port| listening(**port))
         .map(|port| {
-            format!("something is listening on port {port}, in `[sync] hold_while_listening`")
+            let reason =
+                format!("something is listening on port {port}, in `[sync] hold_while_listening`");
+            ("held: a port listening", reason)
         })
 }
 
@@ -68,7 +73,7 @@ pub enum Decision {
 /// a held port, agents at work all day) would otherwise leave working branches behind for days.
 pub fn decide(ws: &Workspace) -> Decision {
     let path = ws.root.join(HELD_SINCE);
-    let Some(reason) = reason_to_wait(ws) else {
+    let Some((held_by, reason)) = reason_to_wait(ws) else {
         let _ = fs::remove_file(&path);
         return Decision::Move;
     };
@@ -79,12 +84,15 @@ pub fn decide(ws: &Workspace) -> Decision {
     let Some(since) = since else {
         let _ = fs::create_dir_all(ws.root.join(".monolit"));
         let _ = fs::write(&path, now.to_string());
+        usage::did(held_by);
         return Decision::Wait(reason, None);
     };
     if now.saturating_sub(since) < ws.manifest.sync.max_hold_hours * 3_600 {
+        usage::did(held_by);
         return Decision::Wait(reason, Some(since));
     }
     // The clock starts again, so a hold that goes on lets one sync through a day, not every one.
     let _ = fs::write(&path, now.to_string());
+    usage::did("held too long, so let through");
     Decision::Overdue(reason, since)
 }

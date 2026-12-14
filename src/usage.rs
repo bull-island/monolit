@@ -1,12 +1,14 @@
 //! Which commands get used, and by whom.
 //!
 //! Every run inside a workspace appends one line to `.monolit/usage.jsonl`: the command, the names
-//! of the options given (never a value), who ran it and whether it succeeded.
+//! of the options given (never a value), who ran it, whether it succeeded, and what it did, as
+//! words fixed in this source with a count each.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{IsTerminal, Write};
 use std::path::Path;
+use std::sync::Mutex;
 
 use anyhow::Result;
 use clap::ArgMatches;
@@ -24,26 +26,40 @@ const MAX_BYTES: u64 = 4 * 1024 * 1024;
 /// What a hook runs before every tool call. Recording those would bury the rest.
 const EVERY_TOOL_CALL: [&str; 2] = ["hook activity", "hook branch-guard"];
 /// Who can have run a command, in the order `monolit usage` shows them.
-const CALLERS: [&str; 5] = ["agent", "terminal", "hook", "timer", "other"];
+pub const CALLERS: [&str; 5] = ["agent", "terminal", "hook", "timer", "other"];
 /// What a request for help is filed under when it names no command.
 const HELP: &str = "help";
 
+/// What this run has done so far. A `&'static str` cannot hold a repo's name or anything else read
+/// at run time, which is what keeps the record free of them.
+static DID: Mutex<BTreeMap<&'static str, usize>> = Mutex::new(BTreeMap::new());
+
+/// Note something this run did, for its line in the record: "fast-forwarded", "snapshot saved".
+pub fn did(what: &'static str) {
+    if let Ok(mut did) = DID.lock() {
+        *did.entry(what).or_default() += 1;
+    }
+}
+
 #[derive(Serialize, Deserialize)]
-struct Run {
+pub struct Run {
     /// When it finished, in seconds since 1970.
-    at: u64,
+    pub at: u64,
     /// The subcommands as typed: `sync`, `feature pr`, `hook session`.
-    command: String,
+    pub command: String,
     /// What was given that could have been left out, by name only: `--rebase`
     /// for a flag, `<repos>` for an argument.
     with: Vec<String>,
     /// One of `CALLERS`.
-    caller: String,
-    ok: bool,
+    pub caller: String,
+    pub ok: bool,
     /// It could not do its work and said why. A run that did its work and answered no, such as a
     /// failed check or a hook that held a turn, is not `ok` and is no error.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    error: bool,
+    pub error: bool,
+    /// What it did, and how many times: one `did` per repo fast-forwarded, per snapshot saved.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub did: BTreeMap<String, usize>,
 }
 
 pub struct Typed {
@@ -150,6 +166,14 @@ pub fn record(typed: &Typed, ok: bool, error: bool) {
         caller: caller(&typed.command).to_string(),
         ok,
         error,
+        did: DID
+            .lock()
+            .map(|did| {
+                did.iter()
+                    .map(|(what, times)| (what.to_string(), *times))
+                    .collect()
+            })
+            .unwrap_or_default(),
     };
     let _ = append(root, &run);
 }
@@ -171,12 +195,21 @@ fn append(root: &Path, run: &Run) -> Result<()> {
     Ok(())
 }
 
-fn read(ws: &Workspace) -> Vec<Run> {
+pub fn read(ws: &Workspace) -> Vec<Run> {
     fs::read_to_string(ws.root.join(FILE))
         .unwrap_or_default()
         .lines()
         .filter_map(|line| serde_json::from_str(line).ok())
         .collect()
+}
+
+/// The commands that could have been run and are in none of `run`, the top-level help first: it
+/// holds the guidance on when to reach for what, so whether anyone reads it is worth a place.
+pub fn never_run<'a>(definition: &clap::Command, run: impl Fn(&str) -> bool + 'a) -> Vec<String> {
+    let mut all = vec![HELP.to_string()];
+    runnable(definition, "", &mut all);
+    all.retain(|name| !run(name));
+    all
 }
 
 /// Every command a person or an agent can run, as `usage` names them:
@@ -278,15 +311,7 @@ pub fn usage(ws: &Workspace, definition: &clap::Command, days: Option<u64>) -> R
         &rows,
     );
 
-    // The top-level help holds the guidance on when to reach for what, so
-    // whether anyone reads it is worth a place in the list.
-    let mut all = vec![HELP.to_string()];
-    runnable(definition, "", &mut all);
-    let unused: Vec<&str> = all
-        .iter()
-        .map(String::as_str)
-        .filter(|name| !tallies.contains_key(name))
-        .collect();
+    let unused = never_run(definition, |name| tallies.contains_key(name));
     if !unused.is_empty() {
         println!("\nnever run in that time: {}", unused.join(", "));
     }

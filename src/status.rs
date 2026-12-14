@@ -184,7 +184,7 @@ pub fn inspect(ws: &Workspace) -> Result<Vec<(String, Option<RepoStatus>)>> {
 }
 
 /// The worktrees git lists after the first, which is the clone itself.
-fn extra_worktrees(dir: &Path) -> Result<Vec<String>> {
+pub fn extra_worktrees(dir: &Path) -> Result<Vec<String>> {
     let listing = git(dir, &["worktree", "list", "--porcelain"])?;
     Ok(listing
         .lines()

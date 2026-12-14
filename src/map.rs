@@ -354,6 +354,13 @@ fn write_index(
     fs::write(&path, updated).with_context(|| format!("cannot write {}", path.display()))
 }
 
+/// The size of the generated block in the top-level `CLAUDE.md`, which is in every turn's context.
+pub fn block_bytes(root: &Path) -> Option<usize> {
+    let text = fs::read_to_string(root.join("CLAUDE.md")).ok()?;
+    let (start, end) = (text.find(INDEX_START)?, text.find(INDEX_END)?);
+    (end + INDEX_END.len()).checked_sub(start)
+}
+
 fn bulleted(intro: &str, lines: &[String]) -> String {
     if lines.is_empty() {
         return String::new();

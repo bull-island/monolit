@@ -39,7 +39,8 @@ If `cargo` is not found, run `source "$HOME/.cargo/env"` first.
 - `src/forge.rs`, `src/feature.rs` pull requests through `gh`, and `feature ...`
 - `src/testing.rs` `test`: which repos a local change reaches, and running their tests; the runner `check` shares
 - `src/check.rs`, `src/timings.rs` `check` (also in the background) and `timings`
-- `src/usage.rs` `usage`: the record of which commands are run, and by whom; `main` writes a line per run
+- `src/usage.rs` `usage`: the record of which commands are run, by whom, and what each did; `main` writes a line per run
+- `src/report.rs` `usage --report`: a week of that record as counts that name no repo; the timer writes one a week
 - `src/snapshot.rs`, `src/unit.rs` `snapshot ...` and `unit ...`: copies of uncommitted work, and the log built on them
 - `src/status.rs`, `src/next.rs` `status` and `next`: what each clone needs attention for, and what to do about it
 - `src/mode.rs` `mode`: prototype and production, and the hook that refuses new branches in prototype
@@ -86,6 +87,12 @@ If `cargo` is not found, run `source "$HOME/.cargo/env"` first.
 - Snapshots, units and checks must not write into a clone, its `.git` included:
   no stash, ref or object. Read with git, store under `.monolit/`.
 - Tests that depend on the time set `MONOLIT_NOW` (seconds since 1970).
+- The usage record and the report are meant to leave the machine, so they hold
+  no value read at run time: no repo's name, branch, path or typed word.
+  `usage::did` takes a `&'static str` for that reason; do not format one. A
+  test checks the report for the fixtures' names.
+- A new feature that runs by itself notes what it did with `usage::did`, so
+  the weekly report can say whether it earned its place.
 - Changing what is read from a decision record (`adr::Adr`) needs a new
   `CACHE_VERSION` in `src/map.rs`. `adrs` refuses a list of another version,
   so it fails until the next `map` or `sync`.

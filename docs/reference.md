@@ -72,6 +72,7 @@ ripgrep-based tools (Claude Code's Grep included) still search them.
 | `check --explain [repo...]` / `--accept <repo>` / `--confirm <repo>` | Set a check beside what the repo's CI declares; take up a suggested check; record that a check has been compared. |
 | `timings [--json]` | How long each repo's checks and tests take, from the runs monolit made. |
 | `usage [--days N]` | Which commands have been run in this workspace, by whom, and which never were. |
+| `usage --report [--days N]` | The last week as a report of counts that names no repo, fit to leave the machine. |
 | `link` / `unlink` | Make Rust consumers build against the sibling clones, and undo it. |
 | `artifact check` / `update [--force]` | Compare, or regenerate, copies of files one repo generates for others. |
 | `feature start <name> <repo>...` | Branch those repos and write a brief at `features/<name>.md`. |
@@ -757,6 +758,46 @@ The last line is the one to act on: a command no agent and no person has run
 in weeks is a candidate for removal. `--days N` counts only the last N days.
 `find`, `refs` and `deps --seams` went that way; [`OPINIONS.md`](../OPINIONS.md)
 has the numbers.
+
+### What a run did, and the weekly report
+
+A line in the record also says what the run did, as words fixed in monolit's
+source with a count each: a sync notes each repo it fast-forwarded, left alone
+or could not merge; the timer notes what held it; a snapshot notes what it
+saved; a unit notes whether it closed with files. Like the rest of the record,
+these hold no value read from a repo.
+
+`monolit usage --report` puts the last seven days (or `--days N`) into one
+Markdown report: the runs by command and caller, the commands never run, what
+the runs did, the checks and tests that ran with how many failed and their
+median time, and the workspace as it stands (clones and linked worktrees with
+uncommitted changes, snapshots kept, the size of the generated block).
+
+```
+## What the runs did
+
+| command | what | times |
+| --- | --- | --- |
+| `schedule run` | held: a port listening | 12 |
+| `schedule run` | default branch not merged: conflict | 3 |
+
+## Checks and tests that ran, by repo
+
+| repo | kind | runs | failed | median |
+| --- | --- | --- | --- | --- |
+| A | check | 20 | 4 | 9s |
+```
+
+- **It names nothing.** No repo's name, branch, path or typed word is in it.
+  Repos are letters, and a repo keeps its letter from one report to the next;
+  the key is `.monolit/report-letters.json`, which is never printed.
+- **The timer writes one a week** to `.monolit/reports/<date>.md`, when the
+  newest there is seven days old. The run that writes a report is in the next
+  one.
+- **Nothing is sent anywhere.** The reports stay in `.monolit/`, out of git.
+  Passing one on is copying a file.
+- It counts what monolit ran. Searches made by hand and tests run with a
+  repo's own command are not in it.
 
 ## Developing
 

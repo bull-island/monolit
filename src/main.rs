@@ -21,6 +21,7 @@ mod map;
 mod mode;
 mod next;
 mod quiet;
+mod report;
 mod schedule;
 mod snapshot;
 mod status;
@@ -223,6 +224,9 @@ enum Command {
         /// Count only the runs of the last N days
         #[arg(long, value_name = "N")]
         days: Option<u64>,
+        /// Print the last week (or N days) as a report of counts that names no repo
+        #[arg(long)]
+        report: bool,
     },
 }
 
@@ -523,6 +527,9 @@ fn run(command: Command) -> Result<ExitCode> {
                         automatic,
                     };
                     let code = run_sync(&ws, moves, false, &[])?;
+                    if let Err(error) = report::weekly(&ws, &Cli::command()) {
+                        println!("report: FAILED: {error:#}");
+                    }
                     return Ok(if saved { code } else { ExitCode::FAILURE });
                 }
             }
@@ -625,7 +632,17 @@ fn run(command: Command) -> Result<ExitCode> {
         Command::Hold { repos } => hold::hold(&Workspace::discover()?, &repos)?,
         Command::Release { repos } => hold::release(&Workspace::discover()?, &repos)?,
         Command::Timings { json } => timings::timings(&Workspace::discover()?, json)?,
-        Command::Usage { days } => usage::usage(&Workspace::discover()?, &Cli::command(), days)?,
+        Command::Usage { days, report: true } => print!(
+            "{}",
+            report::report(
+                &Workspace::discover()?,
+                &Cli::command(),
+                days.unwrap_or(report::DAYS)
+            )?
+        ),
+        Command::Usage { days, .. } => {
+            usage::usage(&Workspace::discover()?, &Cli::command(), days)?
+        }
         Command::Artifact { command } => {
             let ws = Workspace::discover()?;
             // Failing lets scripts and agents treat a stale copy, or an artifact

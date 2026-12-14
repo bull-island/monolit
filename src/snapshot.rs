@@ -18,6 +18,7 @@ use crate::git::{self, git, git_bytes};
 use crate::hook::quote;
 use crate::manifest::{SnapshotSpec, Workspace};
 use crate::text::print_table;
+use crate::usage;
 
 pub const DIR: &str = ".monolit/snapshots";
 const BASE: &str = "base";
@@ -275,6 +276,12 @@ pub fn take(ws: &Workspace, keep: &BTreeSet<(String, String)>) -> Result<Vec<Sta
             branch: String::new(),
             snapshot: None,
             outcome: Outcome::Failed(format!("{error:#}")),
+        });
+        usage::did(match &state.outcome {
+            Outcome::Clean => "nothing to snapshot",
+            Outcome::Saved { .. } => "snapshot saved",
+            Outcome::Unchanged => "snapshot unchanged",
+            Outcome::Failed(_) => "snapshot failed",
         });
         prune(ws, repo, now, keep)?;
         states.push(state);

@@ -16,6 +16,7 @@ use crate::manifest::{self, LockEntry, RepoSpec, Workspace};
 use crate::quiet;
 use crate::testing;
 use crate::text::{listed, print_table};
+use crate::usage;
 
 const MAX_PARALLEL_REPOS: usize = 8;
 
@@ -82,6 +83,7 @@ pub fn sync(ws: &Workspace, moves: Moves, only: &[String]) -> Result<bool> {
             }
             Err(error) => {
                 all_ok = false;
+                usage::did("repo failed to sync");
                 rows.push([name.clone(), "-".to_string(), format!("FAILED: {error:#}")]);
             }
         }
@@ -246,8 +248,10 @@ fn sync_repo(
     )
     .with_context(|| format!("origin has no branch {branch}"))?;
     let summary = if cloned {
+        usage::did("cloned");
         "cloned".to_string()
     } else if moves.still || must_stay(ws, name, moves.automatic) {
+        usage::did("fetched, checkout not moved");
         "fetched; checkout not moved".to_string()
     } else {
         let mut summary = update_checkout(&dir, &branch, &upstream, moves.rebase)?;
@@ -294,6 +298,7 @@ fn update_checkout(dir: &Path, branch: &str, upstream: &str, rebase: bool) -> Re
 
     let (ahead, behind) = git::ahead_behind(dir, upstream)?;
     let state = if behind == 0 {
+        usage::did("up to date");
         match ahead {
             0 => "up to date".to_string(),
             _ => format!("up to date, {ahead} ahead of {upstream}"),
@@ -303,6 +308,7 @@ fn update_checkout(dir: &Path, branch: &str, upstream: &str, rebase: bool) -> Re
     } else if rebase && current.is_some() {
         rebase_onto(dir, upstream, behind)?
     } else {
+        usage::did("behind with work of its own, left alone");
         format!("{behind} behind {upstream}, {ahead} ahead; `monolit sync --rebase` rebases it")
     };
 
@@ -315,23 +321,32 @@ fn update_checkout(dir: &Path, branch: &str, upstream: &str, rebase: bool) -> Re
 
 fn fast_forward(dir: &Path, upstream: &str, behind: u32) -> String {
     match git(dir, &["merge", "--ff-only", "--quiet", upstream]) {
-        Ok(_) => format!("fast-forwarded {behind} commit(s)"),
+        Ok(_) => {
+            usage::did("fast-forwarded");
+            format!("fast-forwarded {behind} commit(s)")
+        }
         // Git refuses when the update would overwrite modified or untracked local files.
-        Err(_) => format!("{behind} behind {upstream}; local changes block the fast-forward"),
+        Err(_) => {
+            usage::did("fast-forward blocked by local changes");
+            format!("{behind} behind {upstream}; local changes block the fast-forward")
+        }
     }
 }
 
 fn rebase_onto(dir: &Path, upstream: &str, behind: u32) -> Result<String> {
     if git::is_dirty(dir)? {
+        usage::did("not rebased: uncommitted changes");
         return Ok(format!(
             "{behind} behind {upstream}; not rebased because of uncommitted changes"
         ));
     }
     if git(dir, &["rebase", "--quiet", upstream]).is_ok() {
+        usage::did("rebased");
         return Ok(format!(
             "rebased onto {behind} new commit(s) from {upstream}"
         ));
     }
+    usage::did("rebase conflicted, rolled back");
     git(dir, &["rebase", "--abort"])?;
     Ok(format!(
         "{behind} behind {upstream}; rebase conflicted and was rolled back"
@@ -356,11 +371,13 @@ fn merge_default_branch(dir: &Path, branch: &str, after: &AfterMerge) -> Result<
         return Ok(None);
     }
     if git::current_branch(dir).as_deref() != Some(branch) {
+        usage::did("default branch not merged: another branch checked out");
         return Ok(Some(format!(
             "{new} new on {upstream}, not merged: {branch} is not checked out"
         )));
     }
     if git::is_dirty(dir)? {
+        usage::did("default branch not merged: uncommitted changes");
         return Ok(Some(format!(
             "{new} new on {upstream}, not merged because of uncommitted changes"
         )));
@@ -382,8 +399,10 @@ fn merge_default_branch(dir: &Path, branch: &str, after: &AfterMerge) -> Result<
             git(dir, &["merge", "--abort"])?;
         }
         let reason = if conflicted.is_empty() {
+            usage::did("default branch not merged: git refused");
             "git refused the merge".to_string()
         } else {
+            usage::did("default branch not merged: conflict");
             format!(
                 "merging conflicted in {}",
                 listed(conflicted.lines().map(str::to_string))
@@ -405,6 +424,7 @@ fn merge_default_branch(dir: &Path, branch: &str, after: &AfterMerge) -> Result<
     let install = after.install.filter(|_| !dependencies.is_empty());
     if after.check.is_none() && install.is_none() {
         after.clear_refusal();
+        usage::did("default branch merged");
         return Ok(Some(format!(
             "merged {new} commit(s) from {upstream}, not pushed"
         )));
@@ -430,10 +450,15 @@ fn merge_default_branch(dir: &Path, branch: &str, after: &AfterMerge) -> Result<
         } else {
             ""
         };
+        usage::did("default branch merged");
         return Ok(Some(format!(
             "merged {new} commit(s) from {upstream}{installed}{checked}, not pushed"
         )));
     };
+    usage::did(match failed {
+        "the check" => "default branch not merged: the check failed",
+        _ => "default branch not merged: the install failed",
+    });
     after.record_refusal(&format!("{failed} failed after the merge"))?;
     let mut summary = match undo_merge(dir, branch, &before, &merged) {
         None => {

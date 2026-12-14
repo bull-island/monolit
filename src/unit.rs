@@ -16,6 +16,7 @@ use crate::git::{self, Tree, git};
 use crate::manifest::{Mode, Workspace};
 use crate::snapshot::{self, Outcome, Snapshot};
 use crate::text::{counted, print_table};
+use crate::usage;
 
 const DIR: &str = ".monolit/units";
 const OPEN: &str = ".monolit/unit-open.json";
@@ -194,9 +195,11 @@ pub fn done(ws: &Workspace) -> Result<()> {
     fs::remove_file(ws.root.join(OPEN)).with_context(|| format!("cannot remove {OPEN}"))?;
 
     if rows.is_empty() {
+        usage::did("unit closed with no file");
         println!("closed unit {}: nothing changed in any repo", unit.name);
         return Ok(());
     }
+    usage::did("unit closed with files");
     println!(
         "closed unit {}: {} in {}",
         unit.name,

@@ -52,6 +52,30 @@ A session doing this keeps to three rules:
   is reported through it either: what a session finds stays in the session, or
   goes where the owner says.
 
+## 2026-12-14, night
+
+### Added
+
+- **The usage record says what a run did.** Beside the command and who ran it,
+  a line now holds words fixed in monolit's source with a count each: for a
+  sync, how many repos were fast-forwarded, left alone, merged or refused; for
+  the timer, what held it; for a snapshot, what it saved; for `unit done`,
+  whether it closed with files. No name or other value from a repo is kept.
+- **`monolit usage --report [--days N]`** prints the last seven days as one
+  Markdown report of counts: runs by command and caller, commands never run,
+  what the runs did, checks and tests per repo with failures and median time,
+  and the workspace as it stands. Repos are letters, the same from one report
+  to the next.
+- **The timer writes that report once a week** to `.monolit/reports/<date>.md`.
+
+### After updating
+
+- Nothing beyond the install step. The first scheduled sync after it writes
+  the first report; runs recorded before the update have no "what it did".
+- The reports and `.monolit/report-letters.json`, the key to the letters, stay
+  in `.monolit/`, out of git. monolit sends nothing anywhere. A report is made
+  to be passed on by hand; the key is not, as it names the repos.
+
 ## 2026-12-14, evening
 
 ### Removed

@@ -4330,6 +4330,11 @@ fn an_automatic_sync_moves_no_checkout_until_the_agents_are_quiet() {
         busy.contains("checkouts not moved: an agent used a tool 1 minute ago, under the 15 minute(s) `[sync] quiet_minutes` asks for\n"),
         "{busy}"
     );
+    assert_eq!(
+        usage_lines(&fixture).last().unwrap()["did"]["held: an agent at work"],
+        1,
+        "the record says what held it"
+    );
     assert!(
         row(&busy, "backend").ends_with("fetched; checkout not moved"),
         "{busy}"
@@ -4368,6 +4373,10 @@ fn an_automatic_sync_moves_no_checkout_while_a_named_port_is_listening() {
         )),
         "{held}"
     );
+    let recorded = usage_lines(&fixture);
+    let did = &recorded.last().unwrap()["did"];
+    assert_eq!(did["held: a port listening"], 1, "{did}");
+    assert_eq!(did["fetched, checkout not moved"], 4, "{did}");
     assert_eq!(git(&backend, &["rev-parse", "HEAD"]), before);
 
     drop(listener);
@@ -4515,6 +4524,10 @@ fn a_hold_that_never_lets_up_lets_one_automatic_sync_through_a_day() {
         ),
         "{overdue}"
     );
+    let recorded = usage_lines(&fixture);
+    let did = &recorded.last().unwrap()["did"];
+    assert_eq!(did["held too long, so let through"], 1, "{did}");
+    assert_eq!(did["default branch merged"], 1, "{did}");
     assert!(
         row(&overdue, "backend").ends_with("not pushed"),
         "{overdue}"
@@ -4667,6 +4680,152 @@ fn usage_lines(fixture: &Fixture) -> Vec<Value> {
 }
 
 #[test]
+fn the_usage_report_is_counts_and_letters_and_the_timer_writes_one_a_week() {
+    let fixture = Fixture::synced();
+    fs::remove_file(fixture.ws.join(USAGE)).unwrap();
+    let now = 1_800_000_000;
+    let (day, agent) = (86_400, ["CLAUDECODE"]);
+    let said = |output: Output| String::from_utf8_lossy(&output.stdout).into_owned();
+
+    fixture.push_upstream("shared-lib", "NOTES.md", "notes\n");
+    monolit_as(&fixture.ws, now, &agent, &["sync"]);
+    append(
+        &fixture.clone_dir("backend").join("src/routes.rs"),
+        "\n// half done\n",
+    );
+    monolit_as(&fixture.ws, now + 60, &agent, &["snapshot"]);
+    let timed = |repo: &str, kind: &str, seconds: f64, passed: bool| {
+        json!({"repo": repo, "kind": kind, "command": "0", "start": now, "seconds": seconds, "passed": passed})
+            .to_string()
+            + "\n"
+    };
+    let timings = [
+        timed("frontend", "check", 2.0, true),
+        timed("backend", "check", 8.0, false),
+        timed("backend", "check", 10.0, true),
+        timed("backend", "test", 40.0, true),
+    ]
+    .concat();
+    fs::write(fixture.ws.join(".monolit/timings.jsonl"), &timings).unwrap();
+
+    // The timer's first run writes the first report.
+    let first = said(monolit_as(
+        &fixture.ws,
+        now + 120,
+        &[],
+        &["schedule", "run"],
+    ));
+    assert!(
+        first.ends_with("report: the week's usage is in .monolit/reports/2027-01-15.md\n"),
+        "{first}"
+    );
+    let written = fixture.read(".monolit/reports/2027-01-15.md");
+    let report = said(monolit_as(
+        &fixture.ws,
+        now + 180,
+        &agent,
+        &["usage", "--report"],
+    ));
+    assert_eq!(
+        report,
+        "\
+# monolit in use: the 7 days to 2027-01-15
+
+Counts only. No repo's name, branch, path or typed word is in this report; repos are letters, the same from one report to the next.
+
+## Runs
+
+3 runs: 2 by agent, 0 by terminal, 0 by hook, 1 by timer, 0 by other.
+
+| command | agent | terminal | hook | timer | other | failed | of them errors |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `schedule run` | - | - | - | 1 | - | 0 | 0 |
+| `snapshot` | 1 | - | - | - | - | 0 | 0 |
+| `sync` | 1 | - | - | - | - | 0 | 0 |
+
+Never run: help, init, add, status, next, guard, snapshot list, snapshot show, snapshot restore, mode, unit start, unit done, unit list, unit log, schedule install, schedule remove, schedule status, hook install, hook remove, map, adrs, feature start, feature pr, feature status, feature finish, deps, link, unlink, test, check, hold, release, timings, artifact check, artifact update, usage.
+
+## What the runs did
+
+| command | what | times |
+| --- | --- | --- |
+| `schedule run` | nothing to snapshot | 3 |
+| `schedule run` | snapshot unchanged | 1 |
+| `schedule run` | up to date | 4 |
+| `snapshot` | nothing to snapshot | 3 |
+| `snapshot` | snapshot saved | 1 |
+| `sync` | fast-forwarded | 1 |
+| `sync` | up to date | 3 |
+
+## Checks and tests that ran, by repo
+
+| repo | kind | runs | failed | median |
+| --- | --- | --- | --- | --- |
+| A | check | 2 | 1 | 9s |
+| A | test | 1 | 0 | 40s |
+| B | check | 1 | 0 | 2s |
+
+## The workspace now
+
+- Repos: 4, of them cloned: 4.
+- Clones with uncommitted changes: 1.
+- Linked worktrees: 0, in 0 repos; with uncommitted changes: 0.
+- Snapshots kept: 1.
+- The generated block: 1681 bytes.
+"
+    );
+    // The run that writes a report is recorded when it ends, so it is in the next one.
+    assert!(
+        written
+            .contains("\n2 runs: 2 by agent, 0 by terminal, 0 by hook, 0 by timer, 0 by other.\n"),
+        "{written}"
+    );
+    assert!(
+        written.contains("| A | check | 2 | 1 | 9s |\n"),
+        "{written}"
+    );
+    for name in ["backend", "frontend", "py-client", "shared-lib", "routes"] {
+        assert!(!report.contains(name), "{name} is in the report");
+    }
+
+    // One a week: not the day after, and again when the last is a week old.
+    let next_day = said(monolit_as(
+        &fixture.ws,
+        now + day,
+        &[],
+        &["schedule", "run"],
+    ));
+    assert!(!next_day.contains("report:"), "{next_day}");
+    let next_week = said(monolit_as(
+        &fixture.ws,
+        now + 7 * day,
+        &[],
+        &["schedule", "run"],
+    ));
+    assert!(
+        next_week.ends_with("report: the week's usage is in .monolit/reports/2027-01-22.md\n"),
+        "{next_week}"
+    );
+
+    // A repo keeps its letter when a busier one turns up later.
+    let later = timed("shared-lib", "check", 1.0, true).repeat(5);
+    append(&fixture.ws.join(".monolit/timings.jsonl"), &later);
+    let report = said(monolit_as(
+        &fixture.ws,
+        now + 240,
+        &agent,
+        &["usage", "--report", "--days", "30"],
+    ));
+    assert!(report.contains("| A | check | 2 | 1 | 9s |\n"), "{report}");
+    assert!(report.contains("| C | check | 5 | 0 | 1s |\n"), "{report}");
+    assert_eq!(
+        git(&fixture.ws, &["status", "--porcelain", "--", ".monolit"]),
+        "",
+        "the reports and the key to the letters stay out of git"
+    );
+}
+
+#[test]
 fn a_reader_that_stops_reading_is_no_failure() {
     let fixture = Fixture::synced();
     let before = usage_lines(&fixture).len();
@@ -4744,13 +4903,14 @@ fn every_run_in_a_workspace_is_recorded_by_command_and_caller_and_never_by_value
     assert_eq!(
         usage_lines(&fixture),
         [
-            run(0, "sync", &["<repos>", "--no-map"], "agent", true),
+            // What a run did is kept as words fixed in the source, with a count each.
+            json!({"at": now, "command": "sync", "with": ["<repos>", "--no-map"], "caller": "agent", "ok": true, "did": {"up to date": 1}}),
             run(1, "adrs", &[], "other", true),
             // It could not do its work, and said why: an error, not a plain no.
             json!({"at": now + 2, "command": "mode", "with": ["<mode>"], "caller": "agent", "ok": false, "error": true}),
-            run(3, "hook session", &[], "hook", true),
-            run(4, "schedule run", &[], "hook", true),
-            run(5, "schedule run", &[], "timer", true),
+            json!({"at": now + 3, "command": "hook session", "with": [], "caller": "hook", "ok": true, "did": {"nothing to snapshot": 4}}),
+            json!({"at": now + 4, "command": "schedule run", "with": [], "caller": "hook", "ok": true, "did": {"nothing to snapshot": 4, "up to date": 4}}),
+            json!({"at": now + 5, "command": "schedule run", "with": [], "caller": "timer", "ok": true, "did": {"nothing to snapshot": 4, "up to date": 4}}),
             run(6, "help", &[], "agent", true),
             run(7, "feature pr", &["--help"], "agent", true),
             run(8, "unit", &["--help"], "agent", false),

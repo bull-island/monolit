@@ -114,6 +114,46 @@ fn median(seconds: &mut [f64]) -> Option<f64> {
     }
 }
 
+/// The runs of one kind in one repo over some time.
+pub struct Summary {
+    pub repo: String,
+    pub kind: &'static str,
+    pub runs: usize,
+    pub failed: usize,
+    /// In seconds.
+    pub median: Option<f64>,
+}
+
+/// What ran since `from`, in seconds since 1970, per repo and kind.
+pub fn since(ws: &Workspace, from: u64) -> Vec<Summary> {
+    let mut grouped: std::collections::BTreeMap<(String, &'static str), Vec<Run>> =
+        Default::default();
+    for run in read(ws).into_iter().filter(|run| run.start >= from) {
+        let kind = [Kind::Check, Kind::Test]
+            .into_iter()
+            .find(|kind| kind.label() == run.kind);
+        if let Some(kind) = kind {
+            grouped
+                .entry((run.repo.clone(), kind.label()))
+                .or_default()
+                .push(run);
+        }
+    }
+    grouped
+        .into_iter()
+        .map(|((repo, kind), runs)| {
+            let mut seconds: Vec<f64> = runs.iter().map(|run| run.seconds).collect();
+            Summary {
+                repo,
+                kind,
+                runs: runs.len(),
+                failed: runs.iter().filter(|run| !run.passed).count(),
+                median: median(&mut seconds),
+            }
+        })
+        .collect()
+}
+
 /// How many timed runs `command` has in `repo`, and their median in seconds.
 pub fn typical(ws: &Workspace, repo: &str, kind: Kind, command: &str) -> Option<(usize, f64)> {
     let runs = read(ws);
