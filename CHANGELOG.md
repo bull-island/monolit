@@ -52,6 +52,34 @@ A session doing this keeps to three rules:
   is reported through it either: what a session finds stays in the session, or
   goes where the owner says.
 
+## 2026-12-14, late
+
+### Added
+
+- **A repo can name the ports of its own server**, with
+  `hold_while_listening` in its `[repos.<name>]` table. While one of them is
+  listening, an automatic sync leaves that repo's checkout alone and moves the
+  others. Before, the only place for a port was `[sync]`, where one running
+  server held every repo. `[sync] max_hold_hours` lets one sync through for a
+  repo held that long, as it does for the workspace. A sync you run yourself
+  does not wait.
+
+### After updating
+
+- For each port in `[sync] hold_while_listening` that belongs to one repo's
+  server, move it to that repo's table and take it out of `[sync]`:
+
+  ```toml
+  [repos.api]
+  hold_while_listening = [8080]
+  ```
+
+  A port that several repos' work depends on stays in `[sync]`. Changing
+  `monolit.toml` is the owner's call; propose it, and do not commit it unasked.
+- Nothing else. The weekly report shows the difference: `held: its own port
+  listening` in place of `held: a port listening`, and repos fast-forwarded
+  in the same runs.
+
 ## 2026-12-14, night
 
 ### Added

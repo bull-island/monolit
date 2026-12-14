@@ -4385,6 +4385,73 @@ fn an_automatic_sync_moves_no_checkout_while_a_named_port_is_listening() {
 }
 
 #[test]
+fn a_port_of_a_repos_own_holds_that_repo_and_lets_the_others_move() {
+    let (fixture, backend) = working_on_dev();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let manifest = fixture.read("monolit.toml");
+    let section = format!("[repos.backend]\nurl = \"{}\"\n", fixture.url("backend"));
+    fs::write(
+        fixture.ws.join("monolit.toml"),
+        manifest.replace(
+            &section,
+            &format!("{section}hold_while_listening = [{port}]\n"),
+        ),
+    )
+    .unwrap();
+    let before = git(&backend, &["rev-parse", "HEAD"]);
+    fixture.push_upstream("backend", "NEWS.md", "news\n");
+    fixture.push_upstream("shared-lib", "NEWS.md", "news\n");
+    let start = 1_800_000_000;
+    let held_row = format!(
+        "fetched; checkout not moved: port {port} is listening, in its `hold_while_listening`"
+    );
+
+    let held = monolit_at(&fixture.ws, start, &["schedule", "run"]);
+    assert!(!held.contains("checkouts not moved:"), "{held}");
+    assert!(row(&held, "backend").ends_with(&held_row), "{held}");
+    assert!(
+        row(&held, "shared-lib").ends_with("fast-forwarded 1 commit(s)"),
+        "the repos without a server move: {held}"
+    );
+    assert_eq!(git(&backend, &["rev-parse", "HEAD"]), before);
+    let recorded = usage_lines(&fixture);
+    let did = &recorded.last().unwrap()["did"];
+    assert_eq!(did["held: its own port listening"], 1, "{did}");
+    assert_eq!(did["fast-forwarded"], 1, "{did}");
+
+    // A sync someone runs does not wait, and neither does one the hold has outlasted.
+    let later = monolit_at(&fixture.ws, start + 3_600, &["schedule", "run"]);
+    assert!(row(&later, "backend").ends_with(&held_row), "{later}");
+    let overdue = monolit_at(&fixture.ws, start + 25 * 3_600, &["schedule", "run"]);
+    assert!(
+        row(&overdue, "backend").ends_with("not pushed"),
+        "{overdue}"
+    );
+    let recorded = usage_lines(&fixture);
+    let did = &recorded.last().unwrap()["did"];
+    assert_eq!(
+        did["held by its own port too long, so let through"], 1,
+        "{did}"
+    );
+
+    fixture.push_upstream("backend", "MORE.md", "more\n");
+    let again = monolit_at(&fixture.ws, start + 26 * 3_600, &["schedule", "run"]);
+    assert!(row(&again, "backend").ends_with(&held_row), "{again}");
+    let by_hand = monolit(&fixture.ws, &["sync", "backend"]);
+    assert!(
+        row(&by_hand, "backend").ends_with("not pushed"),
+        "{by_hand}"
+    );
+
+    drop(listener);
+    fixture.push_upstream("backend", "LAST.md", "last\n");
+    let free = monolit_at(&fixture.ws, start + 27 * 3_600, &["schedule", "run"]);
+    assert!(row(&free, "backend").ends_with("not pushed"), "{free}");
+    assert!(!fixture.ws.join(".monolit/held-repos/backend").exists());
+}
+
+#[test]
 fn a_merge_of_the_default_branch_that_fails_the_repos_check_is_rolled_back() {
     let (fixture, backend) = working_on_dev();
     commit(&backend, "WORK.md", "work on dev\n");

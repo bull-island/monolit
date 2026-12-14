@@ -148,6 +148,18 @@ automatic syncs have been held without a break for `max_hold_hours`, one moves
 checkouts anyway, then the clock starts again. A held run's log line says since
 when.
 
+A port in `[sync]` holds every repo. A server that runs from one repo is
+better named on that repo, so that only its checkout waits and the others
+move:
+
+```toml
+[repos.api]
+hold_while_listening = [8080]   # its own server
+```
+
+Its row then reads `fetched; checkout not moved: port 8080 is listening`, and
+`max_hold_hours` lets one sync through for it in the same way.
+
 When either `merge_default` or `hold_while_listening` is set, `monolit hook
 install` adds a `PreToolUse` hook that marks the workspace busy on each tool
 call. A held repo (`monolit hold`) is never moved. A sync you run yourself does

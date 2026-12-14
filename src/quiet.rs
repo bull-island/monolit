@@ -60,6 +60,38 @@ pub fn reason_to_wait(ws: &Workspace) -> Option<(&'static str, String)> {
 
 /// When the current run of held automatic syncs began, in seconds since 1970.
 const HELD_SINCE: &str = ".monolit/held-since";
+/// The same for each repo held by a port of its own: a file per repo, as repos sync side by side.
+const HELD_REPOS: &str = ".monolit/held-repos";
+
+/// The port of its own that keeps an automatic sync from moving this repo's checkout. Like the
+/// hold on the whole workspace, it lets one sync through once it has lasted `[sync]
+/// max_hold_hours`: a server left running would otherwise leave the repo behind for days.
+pub fn own_port_holding(ws: &Workspace, repo: &str) -> Option<u16> {
+    let path = ws.root.join(HELD_REPOS).join(repo);
+    let ports = &ws.manifest.repos.get(repo)?.hold_while_listening;
+    let Some(port) = ports.iter().copied().find(|port| listening(*port)) else {
+        let _ = fs::remove_file(&path);
+        return None;
+    };
+    let now = snapshot::now();
+    let since: Option<u64> = fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| text.trim().parse().ok());
+    if since
+        .is_some_and(|since| now.saturating_sub(since) >= ws.manifest.sync.max_hold_hours * 3_600)
+    {
+        // The clock starts again, as it does for the workspace.
+        let _ = fs::write(&path, now.to_string());
+        usage::did("held by its own port too long, so let through");
+        return None;
+    }
+    if since.is_none() {
+        let _ = fs::create_dir_all(ws.root.join(HELD_REPOS));
+        let _ = fs::write(&path, now.to_string());
+    }
+    usage::did("held: its own port listening");
+    Some(port)
+}
 
 pub enum Decision {
     Move,

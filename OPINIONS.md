@@ -211,6 +211,19 @@ What it does not show:
   in the last three.
 - Anything about a second user or a second workspace.
 
+## Trials, and what would count
+
+From 2026-12-14 a change made on a guess is a trial: what would count as it
+working is written here before it is built, and the weekly report
+(`monolit usage --report`) decides.
+
+- **A port held per repo** (2026-12-14). One server held every repo's
+  checkout. It has worked if, once the port is named on its repo, the reports
+  show runs where that repo is held and others are fast-forwarded or merged,
+  and fewer repos behind their upstream at the week's end. It has not if most
+  runs are still held whole, by an agent at work: then the port was never the
+  hold that mattered.
+
 ## What already exists
 
 - Syncing and running commands across repos: `mani`, `meta`, Google's `repo`,

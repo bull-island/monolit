@@ -176,7 +176,13 @@ pub struct Install {
 /// agents to be quiet, which the activity hook tells them.
 fn waits_for_quiet(ws: &Workspace) -> bool {
     let spec = &ws.manifest.sync;
-    spec.merge_default || !spec.hold_while_listening.is_empty()
+    let a_repo_holds = || {
+        ws.manifest
+            .repos
+            .values()
+            .any(|repo| !repo.hold_while_listening.is_empty())
+    };
+    spec.merge_default || !spec.hold_while_listening.is_empty() || a_repo_holds()
 }
 
 /// Replaces earlier copies of monolit's hooks. Returns the settings file.

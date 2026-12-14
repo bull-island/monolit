@@ -253,6 +253,10 @@ fn sync_repo(
     } else if moves.still || must_stay(ws, name, moves.automatic) {
         usage::did("fetched, checkout not moved");
         "fetched; checkout not moved".to_string()
+    } else if let Some(port) = held_by_own_port(ws, name, moves.automatic) {
+        format!(
+            "fetched; checkout not moved: port {port} is listening, in its `hold_while_listening`"
+        )
     } else {
         let mut summary = update_checkout(&dir, &branch, &upstream, moves.rebase)?;
         let after = AfterMerge {
@@ -275,6 +279,13 @@ fn sync_repo(
 /// being changed, so nothing moves under it whoever asked; only an automatic sync waits for quiet.
 fn must_stay(ws: &Workspace, name: &str, automatic: bool) -> bool {
     hold::is_held(ws, name) || (automatic && quiet::reason_to_wait(ws).is_some())
+}
+
+/// Only an automatic sync waits for a repo's server, as only an automatic sync waits for quiet.
+fn held_by_own_port(ws: &Workspace, name: &str, automatic: bool) -> Option<u16> {
+    automatic
+        .then(|| quiet::own_port_holding(ws, name))
+        .flatten()
 }
 
 fn clone(root: &Path, name: &str, spec: &RepoSpec) -> Result<()> {

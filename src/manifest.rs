@@ -262,6 +262,10 @@ pub struct RepoSpec {
     /// Brings the repo's dependencies in line with its lockfiles, run before `check` when a merged
     /// default branch changed one: a check run against the old dependencies fails for that alone.
     pub install: Option<String>,
+    /// An automatic sync leaves this repo's checkout alone while any of these local ports is
+    /// listening: its own server. The other repos move.
+    #[serde(default)]
+    pub hold_while_listening: Vec<u16>,
 }
 
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
