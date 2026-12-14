@@ -53,6 +53,33 @@ A session doing this keeps to three rules:
   is reported through it either: what a session finds stays in the session, or
   goes where the owner says.
 
+## 2026-12-14, later
+
+### Changed
+
+- **Rule files no longer say who works in a repo.** The "Who works here"
+  section of 2026-12-09 is gone, and so is `[map] mailmap`. The section put
+  the names of a repo's authors into `.claude/rules/`, which a workspace's
+  top-level repo does not ignore and `sync --commit` commits. Nothing monolit
+  generates names a person now, and a test holds it to that.
+
+### After updating
+
+- Take `mailmap` out of `[map]` in `monolit.toml` if it is there. The key is
+  no longer known, and monolit stops on it.
+- Step 3, `monolit map`, writes every rule file again without the section.
+- In each workspace, see whether a rule file that held the section was
+  committed to the top-level repo:
+
+  ```sh
+  git log --oneline -S"Who works here" -- .claude/rules
+  ```
+
+  It prints nothing if none was. What to do about a commit it lists is the
+  owner's decision: change no history without being asked.
+- A `.mailmap` made for the section is no longer read. It holds names and
+  addresses, so leave it out of any commit; deleting it is the owner's call.
+
 ## 2026-12-14
 
 ### Changed

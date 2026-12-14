@@ -174,28 +174,12 @@ fn default_guard_words() -> Vec<String> {
     vec!["monolit".to_string()]
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MapSpec {
     /// List each repo's source files and public definitions in its rule file.
     #[serde(default)]
     pub layout: bool,
-    /// A git `.mailmap` for the "Who works here" sections, relative to the workspace root.
-    #[serde(default = "default_mailmap")]
-    pub mailmap: String,
-}
-
-fn default_mailmap() -> String {
-    ".mailmap".to_string()
-}
-
-impl Default for MapSpec {
-    fn default() -> Self {
-        Self {
-            layout: false,
-            mailmap: default_mailmap(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -20,7 +20,6 @@ mod manifest;
 mod map;
 mod mode;
 mod next;
-mod people;
 mod quiet;
 mod refs;
 mod schedule;

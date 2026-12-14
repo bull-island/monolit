@@ -81,6 +81,10 @@ If `cargo` is not found, run `source "$HOME/.cargo/env"` first.
   size. Put new guidance in a command's own output or in `monolit --help`
   (`WHEN_TO_USE` in `src/main.rs`), not there. A repo's build and test commands
   go in its rule file, which loads when work starts in that repo.
+- People's names do not go into git history. Nothing monolit generates may
+  name a person: `sync --commit` commits the generated files, and a repo's
+  history is full of authors to copy from by mistake. A test holds the map to
+  it. Examples in tests and docs use made-up names and `example.invalid`.
 - Snapshots, units and checks must not write into a clone, its `.git` included:
   no stash, ref or object. Read with git, store under `.monolit/`.
 - Tests that depend on the time set `MONOLIT_NOW` (seconds since 1970).

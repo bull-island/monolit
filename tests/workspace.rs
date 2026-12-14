@@ -919,40 +919,29 @@ fn schedule_installs_reports_and_removes_a_launchd_agent() {
     assert!(output.starts_with("no scheduled sync"), "{output}");
 }
 
+/// `sync --commit` commits what a map generates, and people's names do not go into git history.
 #[test]
-fn the_workspace_mailmap_names_authors_and_drops_bots() {
+fn nothing_generated_names_the_people_in_a_repos_history() {
     let fixture = Fixture::synced();
-    fs::write(
-        fixture.ws.join(".mailmap"),
-        "Tess Ter <fixture@example.invalid>\n",
-    )
-    .unwrap();
-    monolit(&fixture.ws, &["map"]);
-    let backend = fixture.read(".claude/rules/monolit-backend.md");
-    assert!(backend.contains("- Tess Ter: "), "{backend}");
-
-    fs::write(
-        fixture.ws.join(".mailmap"),
-        "Fixture [bot] <fixture@example.invalid>\n",
-    )
-    .unwrap();
-    monolit(&fixture.ws, &["map"]);
-    let backend = fixture.read(".claude/rules/monolit-backend.md");
-    assert!(!backend.contains("## Who works here"), "{backend}");
-
-    fs::create_dir_all(fixture.ws.join("private")).unwrap();
-    fs::rename(
-        fixture.ws.join(".mailmap"),
-        fixture.ws.join("private/mailmap"),
-    )
-    .unwrap();
-    append(
-        &fixture.ws.join("monolit.toml"),
-        "\n[map]\nmailmap = \"private/mailmap\"\n",
+    map_with_layout(&fixture);
+    let mut generated = vec![
+        fixture.ws.join("CLAUDE.md"),
+        fixture.ws.join("monolit.lock"),
+    ];
+    for rule in fs::read_dir(fixture.ws.join(".claude/rules")).unwrap() {
+        generated.push(rule.unwrap().path());
+    }
+    assert_eq!(
+        generated.len(),
+        6,
+        "the index, the lock and a rule for each repo"
     );
-    monolit(&fixture.ws, &["map"]);
-    let backend = fixture.read(".claude/rules/monolit-backend.md");
-    assert!(!backend.contains("## Who works here"), "{backend}");
+    for path in generated {
+        let text = fs::read_to_string(&path).unwrap();
+        for identity in ["Fixture Author", "fixture@example.invalid"] {
+            assert!(!text.contains(identity), "{}:\n{text}", path.display());
+        }
+    }
 }
 
 /// Ask for the per-repo listing of files and definitions, which is off by default.
@@ -3216,11 +3205,6 @@ fn the_map_says_how_the_repos_connect() {
         "## Connections to other repos\n\n- Depends on `shared-lib/` for `shared-lib` (git pin `{pinned}` in `backend/Cargo.toml`). A change there reaches this repo only when the pin is moved.\n"
     );
     assert!(backend.contains(&depends), "{backend}");
-    assert!(backend.contains("## Who works here\n\n"), "{backend}");
-    assert!(
-        backend.contains("- Fixture Author: 1 commit, mostly in `(root)`, `src`, `src/bin`\n"),
-        "{backend}"
-    );
     assert!(
         backend.contains("- Generates the `openapi` artifact (`cat README.md`)"),
         "{backend}"

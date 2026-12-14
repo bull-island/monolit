@@ -775,9 +775,8 @@ answers a different question from any existing command, and takes repos the
 way `deps --seams` does. Like `find`, it sees records added or changed on a
 local branch or in the working tree.
 
-Each rule file also has a "Who works here" section: the authors of the year of history before the mapped commit,
-most commits first, with the directories each works in most. A `.mailmap` at the workspace root (git's own format; `[map] mailmap = "<path>"` names another file)
-joins a person's addresses and GitHub logins under one name; an identity mapped to a name ending in `[bot]` is left out.
+A map never names a person. The authors in a repo's history stay there: what a
+map writes is what `sync --commit` commits to the top-level repo.
 
 ## Which commands get used
 
