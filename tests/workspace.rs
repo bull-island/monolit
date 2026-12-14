@@ -970,7 +970,8 @@ fn map_writes_the_index_and_a_path_scoped_rule_per_repo() {
 
     let backend = fixture.read(".claude/rules/monolit-backend.md");
     assert!(
-        backend.starts_with("---\npaths:\n  - \"backend/**\"\n---\n"),
+        backend
+            .starts_with("---\npaths:\n  - \"backend/**\"\n  - \"worktrees/**/backend/**\"\n---\n"),
         "{backend}"
     );
     assert!(
@@ -1362,6 +1363,168 @@ fn feature_start_branches_the_named_repos_and_writes_a_brief() {
         "{output}"
     );
     assert_eq!(fixture.read("features/orders-v2.md"), "my notes\n");
+}
+
+#[test]
+fn a_feature_started_in_worktrees_leaves_the_clones_alone_and_finish_removes_them() {
+    let fixture = Fixture::synced();
+    let lane = |repo: &str| fixture.ws.join("worktrees/orders-v2").join(repo);
+    let output = monolit(
+        &fixture.ws,
+        &[
+            "feature",
+            "start",
+            "orders-v2",
+            "backend",
+            "frontend",
+            "--worktree",
+        ],
+    );
+    assert!(
+        row(&output, "backend").ends_with("worktree created from origin/main"),
+        "{output}"
+    );
+    assert!(
+        output.contains(
+            "work in worktrees/orders-v2/<repo>: the clones stay on the branch they track. \
+             Commit there, then `monolit feature pr orders-v2` opens the pull requests\n"
+        ),
+        "{output}"
+    );
+    assert_eq!(
+        usage_lines(&fixture).last().unwrap()["did"],
+        json!({"feature worktree made": 2})
+    );
+    for repo in ["backend", "frontend"] {
+        assert_eq!(current_branch(&fixture.clone_dir(repo)), "main");
+        assert_eq!(current_branch(&lane(repo)), "orders-v2");
+        assert_eq!(
+            git(&lane(repo), &["rev-parse", "HEAD"]),
+            git(&fixture.clone_dir(repo), &["rev-parse", "origin/main"])
+        );
+    }
+    // Out of the top-level repo, and still searched.
+    assert!(fixture.read(".gitignore").contains("\n/worktrees/\n"));
+    assert!(fixture.read(".ignore").contains("\n!/worktrees/\n"));
+
+    // Starting again brings in another repo and keeps what is there.
+    let output = monolit(
+        &fixture.ws,
+        &[
+            "feature",
+            "start",
+            "orders-v2",
+            "backend",
+            "py-client",
+            "--worktree",
+        ],
+    );
+    assert!(
+        row(&output, "backend").ends_with("worktree already there"),
+        "{output}"
+    );
+    assert!(
+        row(&output, "py-client").ends_with("worktree created from origin/main"),
+        "{output}"
+    );
+
+    // A branch the clone has checked out cannot be in a worktree too: nothing is started.
+    monolit(&fixture.ws, &["feature", "start", "solo", "backend"]);
+    let refused = monolit_output(
+        &fixture.ws,
+        &[
+            "feature",
+            "start",
+            "solo",
+            "shared-lib",
+            "backend",
+            "--worktree",
+        ],
+    );
+    assert!(!refused.status.success());
+    assert!(
+        stderr_of(&refused).contains(
+            "solo is checked out in the clone of backend; switch the clone back to main first, \
+             or start without --worktree"
+        ),
+        "{}",
+        stderr_of(&refused)
+    );
+    assert!(!fixture.ws.join("worktrees/solo").exists());
+    git(
+        &fixture.clone_dir("backend"),
+        &["switch", "--quiet", "main"],
+    );
+    git(
+        &fixture.clone_dir("backend"),
+        &["branch", "--quiet", "-D", "solo"],
+    );
+
+    // The pull requests are found and pushed from the clones, wherever the branch is checked out.
+    commit(&lane("backend"), "ORDERS.md", "orders api\n");
+    commit(&lane("frontend"), "ORDERS.md", "orders ui\n");
+    fs::write(fixture.ws.join("features/orders-v2.md"), BRIEF).unwrap();
+    let output = fixture.monolit_gh(&["feature", "status"]);
+    assert!(output.starts_with("orders-v2\n"), "{output}");
+    assert!(
+        row(&output, "backend").contains("1 commit(s), not pushed"),
+        "{output}"
+    );
+    let output = fixture.monolit_gh(&["feature", "pr", "orders-v2"]);
+    assert!(
+        row(&output, "backend").contains("https://github.example/acme/backend/pull/1"),
+        "{output}"
+    );
+    fixture.update_pull_request(1, |pr| pr["state"] = json!("MERGED"));
+    fixture.update_pull_request(2, |pr| pr["state"] = json!("MERGED"));
+    fs::write(lane("frontend").join("NOTES.md"), "not yet tracked\n").unwrap();
+
+    let output = fixture.monolit_gh(&["feature", "finish", "orders-v2"]);
+    assert!(
+        row(&output, "backend").ends_with("#1 merged; branch and worktree deleted"),
+        "{output}"
+    );
+    assert!(
+        row(&output, "frontend")
+            .ends_with("#2 merged; branch and worktree kept because of uncommitted changes"),
+        "{output}"
+    );
+    assert!(
+        row(&output, "py-client").ends_with("no pull request; branch kept"),
+        "{output}"
+    );
+    assert!(!lane("backend").exists());
+    assert_eq!(
+        git(
+            &fixture.clone_dir("backend"),
+            &["branch", "--list", "orders-v2"]
+        ),
+        ""
+    );
+    assert_eq!(
+        fixture.read("worktrees/orders-v2/frontend/NOTES.md"),
+        "not yet tracked\n"
+    );
+    assert_eq!(
+        usage_lines(&fixture).last().unwrap()["did"],
+        json!({"feature worktree removed": 1})
+    );
+
+    // The feature's folder goes with its last worktree.
+    fs::remove_file(lane("frontend").join("NOTES.md")).unwrap();
+    let pr = fixture.monolit_gh(&["feature", "pr", "orders-v2"]);
+    assert!(row(&pr, "py-client").contains("no commits"), "{pr}");
+    git(
+        &fixture.clone_dir("py-client"),
+        &["worktree", "remove", lane("py-client").to_str().unwrap()],
+    );
+    fixture.monolit_gh(&["feature", "finish", "orders-v2"]);
+    assert!(!fixture.ws.join("worktrees").exists());
+    for repo in ["backend", "frontend", "py-client"] {
+        let clone = fixture.clone_dir(repo);
+        assert_eq!(current_branch(&clone), "main");
+        assert_eq!(git(&clone, &["status", "--porcelain"]), "");
+    }
 }
 
 #[test]
@@ -4836,7 +4999,7 @@ Never run: help, init, add, status, next, guard, snapshot list, snapshot show, s
 
 - Repos: 4, of them cloned: 4.
 - Clones with uncommitted changes: 1.
-- Linked worktrees: 0, in 0 repos; with uncommitted changes: 0.
+- Linked worktrees: 0, in 0 repos; made by `feature start`: 0; with uncommitted changes: 0.
 - Snapshots kept: 1.
 - The generated block: 1681 bytes.
 "

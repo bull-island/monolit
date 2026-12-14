@@ -5,15 +5,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
 use crate::forge::{self, PullRequest};
 use crate::git::{self, git};
 use crate::links;
-use crate::manifest::{Mode, Workspace};
+use crate::manifest::{self, Mode, Workspace};
 use crate::text::print_table;
+use crate::usage;
 
 const LINKS_START: &str = "<!-- monolit:links:start -->";
 const LINKS_END: &str = "<!-- monolit:links:end -->";
@@ -32,6 +33,29 @@ impl Member {
     fn count(&self, range: &str) -> Result<String> {
         git(&self.dir, &["rev-list", "--count", range])
     }
+
+    /// Where the feature's branch is checked out: the clone, or a linked worktree of it.
+    fn checkout(&self, feature: &str) -> Option<PathBuf> {
+        if git::current_branch(&self.dir).as_deref() == Some(feature) {
+            return Some(self.dir.clone());
+        }
+        git::worktrees(&self.dir)
+            .into_iter()
+            .find_map(|(path, branch)| (branch == feature).then_some(path))
+    }
+}
+
+/// `feature start --worktree` puts a feature in `worktrees/<feature>/<repo>`, beside the clones:
+/// under the workspace, so its `CLAUDE.md` and each repo's rule file still load there.
+pub const WORKTREES: &str = "worktrees";
+
+fn worktree_path(ws: &Workspace, feature: &str, repo: &str) -> PathBuf {
+    ws.root.join(WORKTREES).join(feature).join(repo)
+}
+
+/// git names a worktree by its real path, which the workspace's root may not be.
+fn same_dir(one: &Path, other: &Path) -> bool {
+    matches!((fs::canonicalize(one), fs::canonicalize(other)), (Ok(one), Ok(other)) if one == other)
 }
 
 fn local_ref(feature: &str) -> String {
@@ -75,7 +99,7 @@ fn members(ws: &Workspace, feature: &str) -> Result<Vec<Member>> {
     Ok(members)
 }
 
-pub fn start(ws: &Workspace, feature: &str, repos: &[String]) -> Result<()> {
+pub fn start(ws: &Workspace, feature: &str, repos: &[String], worktree: bool) -> Result<()> {
     if ws.manifest.workspace.mode == Mode::Prototype {
         bail!(
             "this workspace is in prototype mode: one branch per repo, and units to log the \
@@ -84,6 +108,9 @@ pub fn start(ws: &Workspace, feature: &str, repos: &[String]) -> Result<()> {
         );
     }
     validate_feature(ws, feature)?;
+    if worktree && ws.manifest.repos.contains_key(WORKTREES) {
+        bail!("a repo here is named {WORKTREES}, which is where a feature's worktrees go");
+    }
     let lock = ws.lock()?;
 
     // Check every repo before touching any, so a typo cannot leave the feature half started.
@@ -99,16 +126,42 @@ pub fn start(ws: &Workspace, feature: &str, repos: &[String]) -> Result<()> {
         if tracked == feature {
             bail!("{feature} is the branch {name} tracks; choose another name");
         }
-        targets.push(Member {
+        let target = Member {
             name: name.to_string(),
             dir,
             tracked,
-        });
+        };
+        if worktree {
+            let path = worktree_path(ws, feature, name);
+            match target.checkout(feature) {
+                Some(at) if same_dir(&at, &path) => {}
+                Some(at) if at == target.dir => bail!(
+                    "{feature} is checked out in the clone of {name}; switch the clone back to \
+                     {} first, or start without --worktree",
+                    target.tracked
+                ),
+                Some(at) => bail!(
+                    "{feature} is already checked out in a worktree of {name}, at {}",
+                    at.display()
+                ),
+                None if path.exists() => {
+                    bail!("{WORKTREES}/{feature}/{name} exists and is not a worktree of {name}")
+                }
+                None => {}
+            }
+        }
+        targets.push(target);
+    }
+    if worktree {
+        // Out of the top-level repo, and still in reach of the search tools, as the clones are.
+        manifest::ignore_clones(&ws.root, &[WORKTREES.to_string()])?;
     }
 
     let mut rows = Vec::new();
     for target in &targets {
-        let result = if git::has_branch(&target.dir, feature) {
+        let result = if worktree {
+            start_worktree(ws, target, feature)?
+        } else if git::has_branch(&target.dir, feature) {
             git(&target.dir, &["switch", "--quiet", feature])
                 .with_context(|| format!("cannot switch {} to {feature}", target.name))?;
             "switched to the existing branch".to_string()
@@ -124,6 +177,7 @@ pub fn start(ws: &Workspace, feature: &str, repos: &[String]) -> Result<()> {
             ];
             git(&target.dir, &create)
                 .with_context(|| format!("cannot start {feature} in {}", target.name))?;
+            usage::did("feature branch made in the clone");
             format!("created from {}", target.upstream())
         };
         rows.push([target.name.clone(), result]);
@@ -143,10 +197,51 @@ pub fn start(ws: &Workspace, feature: &str, repos: &[String]) -> Result<()> {
             "wrote features/{feature}.md: describe the change there; pull requests are built from it"
         );
     }
-    println!(
-        "commit in each repo as usual, then `monolit feature pr {feature}` opens the pull requests"
-    );
+    if worktree {
+        println!(
+            "work in {WORKTREES}/{feature}/<repo>: the clones stay on the branch they track. \
+             Commit there, then `monolit feature pr {feature}` opens the pull requests"
+        );
+    } else {
+        println!(
+            "commit in each repo as usual, then `monolit feature pr {feature}` opens the pull requests"
+        );
+    }
     Ok(())
+}
+
+fn start_worktree(ws: &Workspace, target: &Member, feature: &str) -> Result<String> {
+    let path = worktree_path(ws, feature, &target.name);
+    if path.exists() {
+        return Ok("worktree already there".to_string());
+    }
+    let at = path.to_str().context("the workspace's path is not UTF-8")?;
+    let upstream = target.upstream();
+    let (add, result) = if git::has_branch(&target.dir, feature) {
+        (
+            vec!["worktree", "add", "--quiet", at, feature],
+            "worktree created for the existing branch".to_string(),
+        )
+    } else {
+        // --no-track: the branch's upstream should become origin/<feature> once pushed.
+        (
+            vec![
+                "worktree",
+                "add",
+                "--quiet",
+                "--no-track",
+                "-b",
+                feature,
+                at,
+                &upstream,
+            ],
+            format!("worktree created from {upstream}"),
+        )
+    };
+    git(&target.dir, &add)
+        .with_context(|| format!("cannot start {feature} in a worktree of {}", target.name))?;
+    usage::did("feature worktree made");
+    Ok(result)
 }
 
 fn brief_path(ws: &Workspace, feature: &str) -> PathBuf {
@@ -457,11 +552,14 @@ fn checked_out_features(ws: &Workspace) -> Result<Vec<String>> {
         if !git::is_repo(&dir) {
             continue;
         }
-        if let Some(branch) = git::current_branch(&dir)
-            && branch != ws.tracked_branch(&lock, name)?
-        {
-            features.insert(branch);
-        }
+        let tracked = ws.tracked_branch(&lock, name)?;
+        let in_worktrees = git::worktrees(&dir).into_iter().map(|(_, branch)| branch);
+        features.extend(
+            git::current_branch(&dir)
+                .into_iter()
+                .chain(in_worktrees)
+                .filter(|branch| *branch != tracked),
+        );
     }
     Ok(features.into_iter().collect())
 }
@@ -501,7 +599,7 @@ fn describe_pr(pr: Option<&PullRequest>) -> String {
 pub fn finish(ws: &Workspace, feature: &str) -> Result<()> {
     let mut rows = Vec::new();
     for member in members(ws, feature)? {
-        rows.push([member.name.clone(), finish_member(&member, feature)?]);
+        rows.push([member.name.clone(), finish_member(ws, &member, feature)?]);
     }
     print_table(["repo", "result"], &rows);
     println!("run `monolit sync` to bring the merged work into every repo");
@@ -510,7 +608,7 @@ pub fn finish(ws: &Workspace, feature: &str) -> Result<()> {
 
 /// Only a branch whose tip is exactly what was merged is deleted, so no
 /// commit that missed the pull request can be lost.
-fn finish_member(member: &Member, feature: &str) -> Result<String> {
+fn finish_member(ws: &Workspace, member: &Member, feature: &str) -> Result<String> {
     let Some(pr) = forge::find_pr(&member.dir, feature)? else {
         return Ok("no pull request; branch kept".to_string());
     };
@@ -523,18 +621,51 @@ fn finish_member(member: &Member, feature: &str) -> Result<String> {
             pr.number
         ));
     }
-    if git::current_branch(&member.dir).as_deref() == Some(feature) {
-        if git::is_dirty(&member.dir)? {
-            return Ok(format!(
-                "#{} merged; branch kept because of uncommitted changes",
-                pr.number
-            ));
+    let mut deleted = "branch deleted";
+    match member.checkout(feature) {
+        None => {}
+        Some(at) if at == member.dir => {
+            if git::is_dirty(&member.dir)? {
+                return Ok(format!(
+                    "#{} merged; branch kept because of uncommitted changes",
+                    pr.number
+                ));
+            }
+            git(&member.dir, &["switch", "--quiet", &member.tracked])?;
         }
-        git(&member.dir, &["switch", "--quiet", &member.tracked])?;
+        Some(at) => {
+            let own = worktree_path(ws, feature, &member.name);
+            if !same_dir(&at, &own) {
+                return Ok(format!(
+                    "#{} merged; branch kept: a worktree not made by `feature start` has it \
+                     checked out",
+                    pr.number
+                ));
+            }
+            // Files git does not track count here: removing the worktree would delete them.
+            if !git(&at, &["status", "--porcelain"])?.is_empty() {
+                return Ok(format!(
+                    "#{} merged; branch and worktree kept because of uncommitted changes",
+                    pr.number
+                ));
+            }
+            let at = at.to_str().context("the worktree's path is not UTF-8")?;
+            git(&member.dir, &["worktree", "remove", at])?;
+            usage::did("feature worktree removed");
+            // The feature's folder goes with its last worktree, and `worktrees/` with the last feature.
+            let mut emptied = own.parent();
+            while let Some(dir) = emptied.filter(|dir| *dir != ws.root) {
+                if fs::remove_dir(dir).is_err() {
+                    break;
+                }
+                emptied = dir.parent();
+            }
+            deleted = "branch and worktree deleted";
+        }
     }
     // -D because a squash or rebase merge leaves the branch unmerged in git's eyes.
     git(&member.dir, &["branch", "--quiet", "-D", feature])?;
-    Ok(format!("#{} merged; branch deleted", pr.number))
+    Ok(format!("#{} merged; {deleted}", pr.number))
 }
 
 #[cfg(test)]

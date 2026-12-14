@@ -75,10 +75,10 @@ ripgrep-based tools (Claude Code's Grep included) still search them.
 | `usage --report [--days N]` | The last week as a report of counts that names no repo, fit to leave the machine. |
 | `link` / `unlink` | Make Rust consumers build against the sibling clones, and undo it. |
 | `artifact check` / `update [--force]` | Compare, or regenerate, copies of files one repo generates for others. |
-| `feature start <name> <repo>...` | Branch those repos and write a brief at `features/<name>.md`. |
+| `feature start <name> <repo>... [--worktree]` | Branch those repos and write a brief at `features/<name>.md`. With `--worktree`, in worktrees beside the clones. |
 | `feature pr <name> [--ready] [--force] [--title T]` | Push, and open a linked pull request per repo. |
 | `feature status [name]` | Commits, push state and each pull request's stage. |
-| `feature finish <name>` | Delete the branch wherever its pull request merged. |
+| `feature finish <name>` | Delete the branch, and the worktree `feature start` made for it, wherever its pull request merged. |
 
 ## Sync
 
@@ -648,6 +648,36 @@ monolit feature finish orders-v2     # after merging
 - A rebased branch needs `--force` (`--force-with-lease`).
 - Pull requests go through the GitHub CLI (`gh`) with your own login.
 
+**In worktrees.** `feature start` switches each clone to the feature's branch.
+With `--worktree` the clones stay on the branch they track, and each repo gets
+a worktree for the feature, side by side in one folder:
+
+```sh
+monolit feature start orders-v2 backend frontend --worktree
+```
+
+```
+worktrees/orders-v2/backend     # branch orders-v2, a worktree of backend/
+worktrees/orders-v2/frontend    # branch orders-v2, a worktree of frontend/
+```
+
+- The clones go on following their upstream, so an automatic sync is not
+  holding or merging around the feature, and two features can be open at once.
+- `feature pr`, `feature status` and `feature finish` work as above. `finish`
+  removes a worktree with its branch, and keeps both while the worktree holds
+  anything uncommitted or untracked. It removes only worktrees `feature start`
+  made. Files git ignores in a removed worktree, build output included, go
+  with it.
+- `worktrees/` is kept out of the top-level repo and in reach of search tools,
+  as the clones are. A search from the top of the workspace then finds a
+  feature's files in the worktree and in the clone.
+- `monolit check` and `monolit test` already run in each worktree that differs
+  from its upstream, and each repo map also loads for
+  `worktrees/**/<repo>/**`.
+- A build that reaches a sibling repo by a relative path finds it only if that
+  repo is in the feature too.
+- Snapshots and units read the clones, not worktrees.
+
 ## The map
 
 Every sync writes two layers, so an agent pays only for what it needs:
@@ -660,7 +690,8 @@ Every sync writes two layers, so an agent pays only for what it needs:
    and test a repo is in its repo map, and the rest is in `monolit --help`.
    Text outside the generated block is left alone.
 2. **Repo maps** in `.claude/rules/monolit-<repo>.md`, loaded only when the
-   agent works in that repo: its stack, commands and connections.
+   agent works in that repo, in its clone or in a worktree of it under
+   `worktrees/`: its stack, commands and connections.
 
 It is read from the files at the locked commits, so it costs no model tokens
 and is the same for everyone on the same lock. It does not index the source:

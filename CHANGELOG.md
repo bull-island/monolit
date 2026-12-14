@@ -52,6 +52,37 @@ A session doing this keeps to three rules:
   is reported through it either: what a session finds stays in the session, or
   goes where the owner says.
 
+## 2026-12-14, late: a feature in worktrees
+
+### Added
+
+- **`monolit feature start <name> <repo>... --worktree`** gives each repo a
+  worktree for the feature, in `worktrees/<name>/<repo>` at the top of the
+  workspace, and leaves the clones on the branch they track. `feature pr` and
+  `feature status` work as before. `feature finish` removes a worktree with
+  its branch once the pull request has merged, and keeps both while anything
+  in the worktree is uncommitted or untracked.
+- This is a trial, to be judged on the weekly reports up to 2027-01-31.
+  `OPINIONS.md`, under "Trials", says what would count as it working.
+
+### Changed
+
+- Each repo's rule file, `.claude/rules/monolit-<repo>.md`, now also names
+  `worktrees/**/<repo>/**` in its `paths`, so it applies in those worktrees.
+- The weekly report's line on linked worktrees also says how many
+  `feature start` made.
+
+### After updating
+
+- `monolit map`, which rewrites the rule files with the second path. If the
+  workspace keeps them in git, that is a change to commit on the owner's word.
+- Nothing is moved: worktrees made by hand stay where they are, and monolit
+  goes on checking and testing them as before.
+- The first `feature start --worktree` adds `/worktrees/` to the top-level
+  `.gitignore` and `!/worktrees/` to `.ignore`.
+- For the trial to say anything, the next change that spans repos has to be
+  started this way. Tell the owner so; it is their call.
+
 ## 2026-12-14, late
 
 ### Added

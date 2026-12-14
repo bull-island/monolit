@@ -11,6 +11,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
+use crate::feature;
 use crate::git;
 use crate::manifest::Workspace;
 use crate::map;
@@ -182,6 +183,7 @@ fn checks_section(ws: &Workspace, from: u64) -> Result<String> {
 fn now_section(ws: &Workspace) -> String {
     let (mut clones, mut dirty_clones) = (0, 0);
     let (mut worktrees, mut with_worktrees, mut dirty_worktrees) = (0, 0, 0);
+    let (mut made, made_in) = (0, fs::canonicalize(ws.root.join(feature::WORKTREES)).ok());
     let mut snapshots = 0;
     for repo in ws.manifest.repos.keys() {
         let dir = ws.root.join(repo);
@@ -193,6 +195,14 @@ fn now_section(ws: &Workspace) -> String {
         let linked = status::extra_worktrees(&dir).unwrap_or_default();
         with_worktrees += usize::from(!linked.is_empty());
         worktrees += linked.len();
+        made += linked
+            .iter()
+            .filter(|path| {
+                made_in
+                    .as_ref()
+                    .is_some_and(|dir| Path::new(path).starts_with(dir))
+            })
+            .count();
         dirty_worktrees += linked
             .iter()
             .filter(|path| git::is_dirty(Path::new(path)).unwrap_or(false))
@@ -207,7 +217,7 @@ fn now_section(ws: &Workspace) -> String {
         "\n## The workspace now\n\n\
          - Repos: {}, of them cloned: {clones}.\n\
          - Clones with uncommitted changes: {dirty_clones}.\n\
-         - Linked worktrees: {worktrees}, in {}; with uncommitted changes: {dirty_worktrees}.\n\
+         - Linked worktrees: {worktrees}, in {}; made by `feature start`: {made}; with uncommitted changes: {dirty_worktrees}.\n\
          - Snapshots kept: {snapshots}.\n\
          - The generated block: {block}.\n",
         ws.manifest.repos.len(),

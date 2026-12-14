@@ -223,6 +223,15 @@ working is written here before it is built, and the weekly report
   and fewer repos behind their upstream at the week's end. It has not if most
   runs are still held whole, by an agent at work: then the port was never the
   hold that mattered.
+- **A feature in worktrees** (2026-12-14, to be judged on the reports up to
+  2027-01-31). In the week measured, no `feature` command was run, two
+  tickets spanned two and three repos on branches made by hand, and seven
+  worktrees were made by hand. `feature start --worktree` puts a feature's
+  branches in `worktrees/<feature>/<repo>` and leaves the clones alone. It has
+  worked if the reports show a ticket that spans repos started this way at
+  least twice, with `feature pr` run for one of them. It has not if worktrees
+  are still made by hand and `feature start` stays at zero: then `feature`
+  is removed, as the lookups were.
 
 ## What already exists
 

@@ -57,6 +57,9 @@ When to reach for what:
   monolit deps              which repo takes which package from which other repo
   monolit deps --suggest    dependency clean-ups; present them as suggestions, do not act unasked
   monolit feature status    before continuing a feature; read its brief, features/<branch>.md, first
+  monolit feature start <name> <repo>... --worktree
+                            before a change that spans repos: a branch of that name in each, in
+                            worktrees/<name>/<repo>, with the clones left on the branch they track
 
 Each repo's stack, commands and connections are in .claude/rules/monolit-<repo>.md, which
 loads by itself when you work on that repo's files.";
@@ -345,6 +348,9 @@ enum FeatureCommand {
         /// Repos the change touches; more can be started later
         #[arg(required = true)]
         repos: Vec<String>,
+        /// Put each branch in a worktree, worktrees/<name>/<repo>, and leave the clones as they are
+        #[arg(long)]
+        worktree: bool,
     },
     /// Push the feature and open a linked pull request in every repo that has commits
     Pr {
@@ -700,7 +706,11 @@ fn run_sync(ws: &Workspace, moves: sync::Moves, no_map: bool, only: &[String]) -
 
 fn run_feature(ws: &Workspace, command: FeatureCommand) -> Result<()> {
     match command {
-        FeatureCommand::Start { name, repos } => feature::start(ws, &name, &repos),
+        FeatureCommand::Start {
+            name,
+            repos,
+            worktree,
+        } => feature::start(ws, &name, &repos, worktree),
         FeatureCommand::Pr {
             name,
             title,
