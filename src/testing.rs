@@ -24,6 +24,10 @@ use crate::timings;
 
 const FAILURE_TAIL_LINES: usize = 40;
 
+/// Set to the workspace's root for every check, test and install command, so one that names a
+/// file beside the clones stays right when it runs in a worktree.
+pub const WORKSPACE: &str = "MONOLIT_WORKSPACE";
+
 /// Tests and checks are run, logged, timed and skipped the same way, and kept apart on disk.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
@@ -53,8 +57,11 @@ impl Kind {
         }
     }
 
+    /// A worktree is named `<repo>@<branch>`, and a branch may hold slashes.
     pub fn log(self, ws: &Workspace, repo: &str) -> PathBuf {
-        ws.root.join(self.logs()).join(format!("{repo}.log"))
+        ws.root
+            .join(self.logs())
+            .join(format!("{}.log", repo.replace('/', "-")))
     }
 }
 
@@ -84,7 +91,12 @@ pub enum Outcome {
 }
 
 pub struct Step<'a> {
+    /// The clone's repo, or `<repo>@<branch>` for a worktree: its name in tables, logs and records.
     pub repo: &'a str,
+    /// The repo whose timings the run goes into: a worktree's run takes as long as its clone's.
+    pub timed_as: &'a str,
+    /// Where the command runs.
+    pub dir: PathBuf,
     pub why: String,
     pub command: Option<String>,
     /// The command as the manifest has it. It names the run in tables and in
@@ -116,7 +128,7 @@ impl Step<'_> {
         self.shown
             .as_deref()
             .filter(|_| !self.passed_before && self.command.is_some())
-            .and_then(|command| timings::typical(ws, self.repo, kind, command))
+            .and_then(|command| timings::typical(ws, self.timed_as, kind, command))
             .map_or("-".to_string(), |(_, median)| timings::duration(median))
     }
 }
@@ -128,7 +140,12 @@ pub fn test(ws: &Workspace, seeds: &[String], options: &Options) -> Result<Outco
     } else {
         named(ws, seeds)?
     };
-    if changed.is_empty() {
+    let worktrees = if seeds.is_empty() {
+        changed_worktrees(ws, ws.manifest.repos.keys())?
+    } else {
+        changed_worktrees(ws, seeds)?
+    };
+    if changed.is_empty() && worktrees.is_empty() {
         println!("no repo has local commits or edits; nothing to test");
         return Ok(Outcome::Passed);
     }
@@ -226,6 +243,8 @@ pub fn test(ws: &Workspace, seeds: &[String], options: &Options) -> Result<Outco
         let failed_before = options.skip_known_failures && seen(&record.failed);
         steps.push(Step {
             repo,
+            timed_as: repo,
+            dir: ws.root.join(repo),
             why,
             shown: command.clone(),
             command,
@@ -235,6 +254,31 @@ pub fn test(ws: &Workspace, seeds: &[String], options: &Options) -> Result<Outco
             passed_before,
             failed_before,
             python_path,
+        });
+    }
+    // A worktree's tests see only that worktree: what depends on its repo is built from the clone.
+    for worktree in &worktrees {
+        let command = test_command(ws, &worktree.repo)?;
+        let inputs = format!("command={command:?}\n{}", state(&worktree.dir)?);
+        let fingerprint = digest(&ws.root, &inputs)?;
+        let seen = |runs: &BTreeMap<String, String>| {
+            command.is_some() && runs.get(&worktree.key) == Some(&fingerprint)
+        };
+        let passed_before = !options.force && seen(&record.passed);
+        let failed_before = options.skip_known_failures && seen(&record.failed);
+        steps.push(Step {
+            repo: &worktree.key,
+            timed_as: &worktree.repo,
+            dir: worktree.dir.clone(),
+            why: worktree.why.clone(),
+            shown: command.clone(),
+            command,
+            planned_as: "-",
+            skipped_as: "skipped",
+            fingerprint,
+            passed_before,
+            failed_before,
+            python_path: Vec::new(),
         });
     }
     if !options.quiet {
@@ -340,17 +384,60 @@ pub fn local_changes(ws: &Workspace) -> Result<BTreeMap<String, String>> {
             continue;
         }
         let upstream = format!("origin/{}", ws.tracked_branch(&lock, name)?);
-        let (ahead, _) = git::ahead_behind(&dir, &upstream)?;
-        let mut parts = Vec::new();
-        if ahead > 0 {
-            parts.push(format!("{ahead} local commit(s)"));
+        if let Some(why) = differs(&dir, &upstream)? {
+            changed.insert(name.clone(), why);
         }
-        // Unlike `git::is_dirty`, a new file not yet added counts: it can change what the tests do.
-        if !git(&dir, &["status", "--porcelain"])?.is_empty() {
-            parts.push("uncommitted changes".to_string());
+    }
+    Ok(changed)
+}
+
+/// What the checkout at `dir` holds that `upstream` does not, if anything.
+fn differs(dir: &Path, upstream: &str) -> Result<Option<String>> {
+    let (ahead, _) = git::ahead_behind(dir, upstream)?;
+    let mut parts = Vec::new();
+    if ahead > 0 {
+        parts.push(format!("{ahead} local commit(s)"));
+    }
+    // Unlike `git::is_dirty`, a new file not yet added counts: it can change what the tests do.
+    if !git(dir, &["status", "--porcelain"])?.is_empty() {
+        parts.push("uncommitted changes".to_string());
+    }
+    Ok((!parts.is_empty()).then(|| parts.join(", ")))
+}
+
+/// A linked worktree of a repo that differs from its upstream.
+pub struct Worktree {
+    /// `<repo>@<branch>`.
+    pub key: String,
+    pub repo: String,
+    pub dir: PathBuf,
+    pub upstream: String,
+    pub why: String,
+}
+
+/// The worktrees of `repos` that differ from upstream. Each is measured against its own branch on
+/// the remote, so one that is pushed and clean is left to the remote's own checks.
+pub fn changed_worktrees<'a>(
+    ws: &Workspace,
+    repos: impl IntoIterator<Item = &'a String>,
+) -> Result<Vec<Worktree>> {
+    let mut changed = Vec::new();
+    for repo in repos {
+        let clone = ws.root.join(repo);
+        if !git::is_repo(&clone) {
+            continue;
         }
-        if !parts.is_empty() {
-            changed.insert(name.clone(), parts.join(", "));
+        for (dir, branch) in git::worktrees(&clone) {
+            let upstream = git::branch_upstream(&dir, &branch)?;
+            if let Some(why) = differs(&dir, &upstream)? {
+                changed.push(Worktree {
+                    key: format!("{repo}@{branch}"),
+                    repo: repo.clone(),
+                    dir,
+                    upstream,
+                    why,
+                });
+            }
         }
     }
     Ok(changed)
@@ -489,7 +576,10 @@ pub fn run(ws: &Workspace, kind: Kind, steps: &[Step], quiet: bool) -> Result<Ve
             Some(_) if step.failed_before => "FAILED already in this state".to_string(),
             Some(command) => {
                 let mut shell = Command::new("sh");
-                shell.args(["-c", command]).current_dir(ws.root.join(repo));
+                shell
+                    .args(["-c", command])
+                    .current_dir(&step.dir)
+                    .env(WORKSPACE, &ws.root);
                 if !step.python_path.is_empty() {
                     shell.env("PYTHONPATH", python_path_value(ws, &step.python_path)?);
                 }
@@ -514,7 +604,15 @@ pub fn run(ws: &Workspace, kind: Kind, steps: &[Step], quiet: bool) -> Result<Ve
                     Some(code) => format!("FAILED (exit {code})"),
                     None => "FAILED (killed by a signal)".to_string(),
                 };
-                timings::append(ws, repo, kind, shown, started, seconds, result == "passed")?;
+                timings::append(
+                    ws,
+                    step.timed_as,
+                    kind,
+                    shown,
+                    started,
+                    seconds,
+                    result == "passed",
+                )?;
                 if quiet && result != "passed" {
                     print_failure_tail(repo, shown, &log);
                 }

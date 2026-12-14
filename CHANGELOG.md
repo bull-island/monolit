@@ -53,6 +53,43 @@ A session doing this keeps to three rules:
   is reported through it either: what a session finds stays in the session, or
   goes where the owner says.
 
+## 2026-12-11
+
+### Changed
+
+- **`check`, `test`, `guard` and the after-turn hooks cover worktrees.** A
+  worktree of a repo that differs from its upstream is checked and tested in
+  its own row, `<repo>@<branch>`, with the repo's own command run from the
+  worktree. Its upstream is its own branch on the remote, or the remote's
+  default branch while it has none. `guard` reads the lines each worktree would
+  gain. Before, all four read the clone only, so work done in a worktree was
+  never checked.
+- **Commands get `MONOLIT_WORKSPACE`**, the workspace's root, so a check that
+  names a file beside the clones is right from a worktree too.
+- **A merge of the default branch that conflicts names the files.** The sync
+  table, `status` and `next` say which files conflicted, and the merge log
+  holds git's output. Before, the log they pointed to was one from an earlier
+  failed check, or was missing.
+- **`monolit usage` tells an error from a plain no.** A run that could not do
+  its work is counted in `failed` as before, and shown as `(1 error)`; a
+  failed check or a hook that held a turn is not. Nothing but the fact is
+  recorded.
+- **The generated `CLAUDE.md` block says what `check` and `test` cover**: each
+  clone and each worktree that differs from its upstream.
+- **A repo's rule file names the remote's default branch** when the clone
+  tracks another one. Its Git line named only the tracked branch, which read
+  as the place new work starts.
+
+### After updating
+
+- In `monolit.toml`, change any `check`, `test` or `install` that reaches a
+  file beside the clones through a relative path (`../checks/x.sh`) to
+  `"$MONOLIT_WORKSPACE/checks/x.sh"`.
+- The first `monolit check` and `monolit test` after the update run in every
+  worktree that differs from its upstream. Run both once by hand, so the
+  after-turn hooks start from known results.
+- Step 3, `monolit map`, writes the new text.
+
 ## 2026-12-09
 
 ### Changed

@@ -104,8 +104,10 @@ merged into the working branch. A merge, not a rebase, because the working
 branch may be pushed. It is skipped while that branch is not checked out or has
 uncommitted changes; a merge that conflicts is rolled back; nothing is pushed.
 When the repo has a `check`, the merge must pass it, run on the files the merge
-changed, or it is rolled back too; the check's output is in
-`.monolit/logs/merge-check/<repo>.log`.
+changed, or it is rolled back too. Either way the reason is in
+`.monolit/logs/merge-check/<repo>.log`: git's output and the files that
+conflicted, or the check's output. `status` and `next` name the conflicting
+files until a merge goes through; such a merge needs doing by hand once.
 
 A merge that changes a lockfile or a dependency manifest (`uv.lock`,
 `package-lock.json`, `Cargo.lock`, `pyproject.toml` and the like) runs the
@@ -390,6 +392,7 @@ backend   src/openapi.rs:14   monolit
   where the checkout left its upstream branch (committed or not), plus
   untracked files that are not git-ignored. A word already upstream is not
   reported. Matching ignores case. The text of a line is never printed.
+  Each worktree of a repo is read the same way, as `<repo>@<branch>`.
 - **Which words.** `monolit` unless the manifest says otherwise; an empty list
   turns the guard off:
 
@@ -530,6 +533,12 @@ monolit test --quiet       # print only the end of what failed
   see the local change. Rust: as `monolit link`, undone afterwards. Python: the
   producers' source directories go on `PYTHONPATH`, which covers pure-Python
   code only. npm: not yet; such consumers are listed.
+- **Worktrees.** A worktree of a repo that differs from its upstream gets a row
+  of its own, named `<repo>@<branch>`, and the repo's test command runs in it.
+  Its upstream is its own branch on the remote, or the remote's default branch
+  while it has none, so a worktree that is pushed and clean is not run. Repos
+  that depend on the repo are not tested against a worktree: they build from
+  the clone.
 
 ## Checks, and how long things take
 
@@ -555,6 +564,14 @@ monolit check --quiet      # print only the end of what failed
 
 - **Only the repo itself.** A check is about a repo's own files, so repos
   that depend on it are not checked.
+- **Worktrees.** The check also runs in each worktree of the repo that differs
+  from its upstream, as for tests: a row named `<repo>@<branch>`, the command
+  run from the worktree's root, and `{files}` the files that worktree changes.
+- **`MONOLIT_WORKSPACE`** holds the workspace's root in every check, test and
+  install command. A command that names a file beside the clones should use
+  it, as in `check = '"$MONOLIT_WORKSPACE/checks/backend.sh" {files}'`: a path
+  such as `../checks/backend.sh` is right from the clone and wrong from a
+  worktree.
 - **`{files}`** becomes the files the checkout changes against upstream, plus
   untracked ones, each quoted for the shell by monolit. With nothing changed
   there is nothing to run.
@@ -767,11 +784,11 @@ file stays on this machine. `monolit usage` reads it back, most used first:
 
 ```
 9 runs, the first 9 days ago
-command       agent  terminal  hook  timer  other  failed  last           with
-sync          1      2         -     -      -      1       2 hours ago    --rebase 1, <repos> 2
-hook verify   -      -         2     -      -      1       5 minutes ago
-feature pr    -      -         -     -      1      -       1 minute ago   --help 1
-refs          -      1         -     -      -      -       9 days ago
+command       agent  terminal  hook  timer  other  failed       last           with
+sync          1      2         -     -      -      1 (1 error)  2 hours ago    --rebase 1, <repos> 2
+hook verify   -      -         2     -      -      1            5 minutes ago
+feature pr    -      -         -     -      1      -            1 minute ago   --help 1
+refs          -      1         -     -      -      -            9 days ago
 
 never run in that time: help, init, add, next, guard, snapshot, ...
 ```
@@ -782,7 +799,8 @@ never run in that time: help, init, add, next, guard, snapshot, ...
   `terminal`: a person at a terminal. `other`: anything else, such as a script
   or another tool's agent.
 - **`failed`** counts runs that exited non-zero. For `artifact check`, `guard`
-  or an after-turn hook that means it had something to report.
+  or an after-turn hook that means it had something to report. `(1 error)`
+  says how many of them could not do their work at all and printed `error:`.
 - **`with`** counts what was given that could have been left out: a flag, or
   `<repos>` where a `sync` named its repos. `--help` is counted under the
   command it asked about, and `help` is `monolit --help` itself.

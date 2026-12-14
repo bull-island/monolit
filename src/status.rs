@@ -225,7 +225,7 @@ fn idle_default_branch(dir: &Path) -> Option<String> {
 }
 
 /// Read only, so unlike `git::default_branch` it never records `origin/HEAD`.
-fn remote_default(dir: &Path) -> Option<String> {
+pub fn remote_default(dir: &Path) -> Option<String> {
     let head = git(
         dir,
         &[

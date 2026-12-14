@@ -40,6 +40,10 @@ struct Run {
     /// One of `CALLERS`.
     caller: String,
     ok: bool,
+    /// It could not do its work and said why. A run that did its work and answered no, such as a
+    /// failed check or a hook that held a turn, is not `ok` and is no error.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    error: bool,
 }
 
 pub struct Typed {
@@ -129,7 +133,7 @@ fn caller(command: &str) -> &'static str {
 
 /// Never in the way of the command itself: outside a workspace, or when the record cannot be
 /// written, nothing happens.
-pub fn record(typed: &Typed, ok: bool) {
+pub fn record(typed: &Typed, ok: bool, error: bool) {
     if EVERY_TOOL_CALL.contains(&typed.command.as_str()) {
         return;
     }
@@ -145,6 +149,7 @@ pub fn record(typed: &Typed, ok: bool) {
         with: typed.with.clone(),
         caller: caller(&typed.command).to_string(),
         ok,
+        error,
     };
     let _ = append(root, &run);
 }
@@ -193,6 +198,7 @@ fn runnable(definition: &clap::Command, prefix: &str, names: &mut Vec<String>) {
 struct Tally {
     by_caller: BTreeMap<String, usize>,
     failed: usize,
+    errors: usize,
     last: u64,
     with: BTreeMap<String, usize>,
 }
@@ -223,6 +229,7 @@ pub fn usage(ws: &Workspace, definition: &clap::Command, days: Option<u64>) -> R
         let tally = tallies.entry(&run.command).or_default();
         *tally.by_caller.entry(run.caller.clone()).or_default() += 1;
         tally.failed += usize::from(!run.ok);
+        tally.errors += usize::from(run.error);
         tally.last = tally.last.max(run.at);
         for given in &run.with {
             *tally.with.entry(given.clone()).or_default() += 1;
@@ -253,9 +260,10 @@ pub fn usage(ws: &Workspace, definition: &clap::Command, days: Option<u64>) -> R
                 count(CALLERS[2]),
                 count(CALLERS[3]),
                 count(CALLERS[4]),
-                match tally.failed {
-                    0 => "-".to_string(),
-                    failed => failed.to_string(),
+                match (tally.failed, tally.errors) {
+                    (0, _) => "-".to_string(),
+                    (failed, 0) => failed.to_string(),
+                    (failed, errors) => format!("{failed} ({})", counted(errors, "error")),
                 },
                 ago(tally.last),
                 with.join(", "),

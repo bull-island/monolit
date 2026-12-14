@@ -83,7 +83,7 @@ pub fn folder(path: &str) -> Option<&'static str> {
 }
 
 /// README, CLAUDE, ADR-TEMPLATE, MANIFESTO: a name in capitals without a number describes the
-/// folder, not a decision. `0001-...`, `FDR-001-...` and `PIGS-732-Use-...` are decisions, and so
+/// folder, not a decision. `0001-...`, `FDR-001-...` and `PROJ-732-Use-...` are decisions, and so
 /// is `use-service-templates`; `0000-template` is not.
 fn is_about_the_folder(stem: &str) -> bool {
     let lower = stem.to_ascii_lowercase();
@@ -178,7 +178,7 @@ fn labelled<'a>(lines: &[&'a str], label: &str) -> Option<&'a str> {
 }
 
 /// The first non-empty line under a `## Status` heading, or a `Status:` line, reduced to one of
-/// `STATUSES`: "Accepted (PIGS-732)" and "Superseded by 0007" both count.
+/// `STATUSES`: "Accepted (PROJ-732)" and "Superseded by 0007" both count.
 fn status(lines: &[&str]) -> Option<String> {
     let section = lines
         .iter()
@@ -269,7 +269,7 @@ mod tests {
             folder("docs/adr/0001-record-decisions.md"),
             Some("docs/adr")
         );
-        assert_eq!(folder("adrs/PIGS-732-Use-internal-method.md"), Some("adrs"));
+        assert_eq!(folder("adrs/PROJ-732-Use-internal-method.md"), Some("adrs"));
         assert_eq!(
             folder("decisions/obsolete/2019-02-11-jenkins.md"),
             Some("decisions")

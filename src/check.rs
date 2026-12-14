@@ -36,21 +36,77 @@ pub struct Options {
     pub force: bool,
     pub quiet: bool,
     pub skip_known_failures: bool,
+    /// Leave out the clone of a named repo that holds no local change. The after-turn hook names
+    /// a repo for one of its worktrees as well.
+    pub changed_only: bool,
 }
 
-fn changed_files(ws: &Workspace, repo: &str) -> Result<Vec<String>> {
-    let dir = ws.root.join(repo);
-    let upstream = format!("origin/{}", ws.tracked_branch(&ws.lock()?, repo)?);
-    let base = git(&dir, &["merge-base", "HEAD", &upstream]).unwrap_or(upstream);
-    Ok(git::changed_since(&dir, &base)?
+/// One place a repo's check runs: its clone, or a worktree of it that differs from upstream.
+struct Checkout {
+    /// The repo, or `<repo>@<branch>` for a worktree.
+    key: String,
+    repo: String,
+    dir: PathBuf,
+    upstream: String,
+    why: String,
+}
+
+/// What a check of `repo` covers. Its clone is covered when it differs from upstream, or when the
+/// repo was `named` and that is enough.
+fn checkouts(
+    ws: &Workspace,
+    repo: &String,
+    changed: &BTreeMap<String, String>,
+    named: bool,
+) -> Result<Vec<Checkout>> {
+    let mut covered = Vec::new();
+    let why = changed
+        .get(repo)
+        .cloned()
+        .or_else(|| named.then(|| "named".to_string()));
+    if let Some(why) = why {
+        covered.push(Checkout {
+            key: repo.clone(),
+            repo: repo.clone(),
+            dir: ws.root.join(repo),
+            upstream: format!("origin/{}", ws.tracked_branch(&ws.lock()?, repo)?),
+            why,
+        });
+    }
+    for worktree in testing::changed_worktrees(ws, [repo])? {
+        covered.push(Checkout {
+            key: worktree.key,
+            repo: worktree.repo,
+            dir: worktree.dir,
+            upstream: worktree.upstream,
+            why: worktree.why,
+        });
+    }
+    Ok(covered)
+}
+
+fn changed_files(dir: &Path, upstream: &str) -> Result<Vec<String>> {
+    let base = git(dir, &["merge-base", "HEAD", upstream]).unwrap_or_else(|_| upstream.to_string());
+    Ok(git::changed_since(dir, &base)?
         .into_iter()
         .filter(|path| dir.join(path).is_file())
         .collect())
 }
 
-fn fingerprint(ws: &Workspace, repo: &str, command: &str) -> Result<String> {
-    let state = testing::state(&ws.root.join(repo))?;
+fn fingerprint(ws: &Workspace, dir: &Path, command: &str) -> Result<String> {
+    let state = testing::state(dir)?;
     testing::digest(&ws.root, &format!("check={command}\n{state}"))
+}
+
+/// One fingerprint for everything a check of `repo` covers now.
+fn covered_fingerprint(ws: &Workspace, repo: &String, command: &str) -> Result<String> {
+    let changed = testing::local_changes(ws)?;
+    let mut states = String::new();
+    for checkout in checkouts(ws, repo, &changed, false)? {
+        let state = fingerprint(ws, &checkout.dir, command)?;
+        states.push_str(&format!("{}={state}\n", checkout.key));
+    }
+    testing::digest(&ws.root, &states)
 }
 
 pub fn require_repos(ws: &Workspace, repos: &[String]) -> Result<()> {
@@ -66,18 +122,25 @@ pub fn require_repos(ws: &Workspace, repos: &[String]) -> Result<()> {
 pub fn check(ws: &Workspace, repos: &[String], options: &Options) -> Result<Outcome> {
     require_repos(ws, repos)?;
     let mut notes = Vec::new();
-    let selected: BTreeMap<String, String> = if repos.is_empty() {
-        let (held, free): (BTreeMap<_, _>, BTreeMap<_, _>) = testing::local_changes(ws)?
-            .into_iter()
-            .partition(|(repo, _)| hold::is_held(ws, repo));
-        notes.extend(held.keys().map(|repo| hold::note(repo)));
-        free
+    let changed = testing::local_changes(ws)?;
+    let scope: Vec<&String> = if repos.is_empty() {
+        ws.manifest.repos.keys().collect()
     } else {
-        repos
-            .iter()
-            .map(|repo| (repo.clone(), "named".to_string()))
-            .collect()
+        repos.iter().collect()
     };
+    let mut selected = Vec::new();
+    for repo in scope {
+        if !git::is_repo(&ws.root.join(repo)) {
+            continue;
+        }
+        let named = !repos.is_empty() && !options.changed_only;
+        let covered = checkouts(ws, repo, &changed, named)?;
+        if repos.is_empty() && !covered.is_empty() && hold::is_held(ws, repo) {
+            notes.push(hold::note(repo));
+            continue;
+        }
+        selected.extend(covered);
+    }
     if selected.is_empty() {
         if notes.is_empty() {
             println!("no repo has local commits or edits; nothing to check");
@@ -90,19 +153,23 @@ pub fn check(ws: &Workspace, repos: &[String], options: &Options) -> Result<Outc
 
     let mut record = testing::read_record(ws, Kind::Check);
     let mut steps = Vec::new();
-    for (repo, why) in &selected {
+    for checkout in &selected {
+        let repo = &checkout.repo;
         let configured = ws.manifest.repos[repo].check.as_ref();
         let mut idle = "no check configured";
         let command = match configured {
             None => {
-                notes.push(format!(
+                let note = format!(
                     "{repo}: no check configured; `monolit check --explain {repo}` shows what the repo declares for itself"
-                ));
+                );
+                if !notes.contains(&note) {
+                    notes.push(note);
+                }
                 None
             }
             Some(command) if command.contains(FILES) => {
                 // Quoted here, once, so no caller has to get a file list past a shell.
-                let files: Vec<String> = changed_files(ws, repo)?
+                let files: Vec<String> = changed_files(&checkout.dir, &checkout.upstream)?
                     .iter()
                     .map(|file| quote(file))
                     .collect();
@@ -111,13 +178,15 @@ pub fn check(ws: &Workspace, repos: &[String], options: &Options) -> Result<Outc
             }
             Some(command) => Some(command.clone()),
         };
-        let fingerprint = fingerprint(ws, repo, configured.map_or("", String::as_str))?;
+        let fingerprint = fingerprint(ws, &checkout.dir, configured.map_or("", String::as_str))?;
         let seen = |runs: &BTreeMap<String, String>| {
-            command.is_some() && runs.get(repo) == Some(&fingerprint)
+            command.is_some() && runs.get(&checkout.key) == Some(&fingerprint)
         };
         steps.push(Step {
-            repo,
-            why: why.clone(),
+            repo: &checkout.key,
+            timed_as: repo,
+            dir: checkout.dir.clone(),
+            why: checkout.why.clone(),
             shown: command.as_ref().and(configured.cloned()),
             passed_before: !options.force && seen(&record.passed),
             failed_before: options.skip_known_failures && seen(&record.failed),
@@ -554,7 +623,15 @@ pub fn hook(ws: &Workspace) -> Result<ExitCode> {
     let record = testing::read_record(ws, Kind::Check);
     let mut failed = false;
     let mut fast = Vec::new();
-    for repo in testing::local_changes(ws)?.into_keys() {
+    let changed = testing::local_changes(ws)?;
+    for repo in ws.manifest.repos.keys().cloned() {
+        if !git::is_repo(&ws.root.join(&repo)) {
+            continue;
+        }
+        let covered = checkouts(ws, &repo, &changed, false)?;
+        if covered.is_empty() {
+            continue;
+        }
         let Some(command) = &ws.manifest.repos[&repo].check else {
             continue;
         };
@@ -576,9 +653,14 @@ pub fn hook(ws: &Workspace) -> Result<ExitCode> {
             fast.push(repo);
             continue;
         }
-        let fingerprint = fingerprint(ws, &repo, command)?;
-        let known = |runs: &BTreeMap<String, String>| runs.get(&repo) == Some(&fingerprint);
-        if known(&record.passed) || known(&record.failed) {
+        let mut all_known = true;
+        for checkout in &covered {
+            let fingerprint = fingerprint(ws, &checkout.dir, command)?;
+            let known =
+                |runs: &BTreeMap<String, String>| runs.get(&checkout.key) == Some(&fingerprint);
+            all_known &= known(&record.passed) || known(&record.failed);
+        }
+        if all_known {
             continue;
         }
         if is_running(ws, &repo) {
@@ -592,6 +674,7 @@ pub fn hook(ws: &Workspace) -> Result<ExitCode> {
         let options = Options {
             quiet: true,
             skip_known_failures: true,
+            changed_only: true,
             ..Options::default()
         };
         failed |= check(ws, &fast, &options)? == Outcome::Failed;
@@ -637,7 +720,7 @@ pub fn background(ws: &Workspace, repo: &str) -> Result<()> {
     let pending = background_path(ws, repo, "pending");
     loop {
         let _ = fs::remove_file(&pending);
-        let checked = fingerprint(ws, repo, command)?;
+        let checked = covered_fingerprint(ws, &repo.to_string(), command)?;
         let mut state = Background {
             started: snapshot::now(),
             finished: None,
@@ -648,6 +731,7 @@ pub fn background(ws: &Workspace, repo: &str) -> Result<()> {
         write_background(ws, repo, &state)?;
         let options = Options {
             quiet: true,
+            changed_only: true,
             ..Options::default()
         };
         let outcome = check(ws, &[repo.to_string()], &options);
@@ -655,7 +739,7 @@ pub fn background(ws: &Workspace, repo: &str) -> Result<()> {
         state.passed = Some(matches!(outcome, Ok(Outcome::Passed)));
         write_background(ws, repo, &state)?;
         outcome?;
-        if !pending.exists() || fingerprint(ws, repo, command)? == checked {
+        if !pending.exists() || covered_fingerprint(ws, &repo.to_string(), command)? == checked {
             let _ = fs::remove_file(&pending);
             return Ok(());
         }

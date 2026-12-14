@@ -5,12 +5,13 @@
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 
 use anyhow::{Context, Result, bail};
 
-fn run(dir: &Path, args: &[&str]) -> Result<Output> {
+/// A git command's exit status and both its streams, whether or not it succeeded.
+pub fn run(dir: &Path, args: &[&str]) -> Result<Output> {
     Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -107,6 +108,33 @@ pub fn default_branch(dir: &Path) -> Result<String> {
         git(dir, &origin_head)
     })?;
     Ok(head.strip_prefix("origin/").unwrap_or(&head).to_string())
+}
+
+/// The clone's linked worktrees that have a branch checked out: where each is, and its branch.
+/// The clone's own checkout is not among them.
+pub fn worktrees(dir: &Path) -> Vec<(PathBuf, String)> {
+    let listing = git(dir, &["worktree", "list", "--porcelain"]).unwrap_or_default();
+    listing
+        .split("\n\n")
+        .skip(1)
+        .filter_map(|entry| {
+            let field = |name: &str| entry.lines().find_map(|line| line.strip_prefix(name));
+            let path = PathBuf::from(field("worktree ")?);
+            let branch = field("branch refs/heads/")?;
+            path.is_dir().then(|| (path, branch.to_string()))
+        })
+        .collect()
+}
+
+/// What a branch is measured against: its own branch on the remote, or the remote's default
+/// branch while it has none there.
+pub fn branch_upstream(dir: &Path, branch: &str) -> Result<String> {
+    let own = format!("origin/{branch}");
+    let own_ref = format!("refs/remotes/{own}");
+    if git_ok(dir, &["rev-parse", "--verify", "--quiet", &own_ref]) {
+        return Ok(own);
+    }
+    Ok(format!("origin/{}", default_branch(dir)?))
 }
 
 /// Untracked files do not count.

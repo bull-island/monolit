@@ -14,6 +14,7 @@ use crate::hook::quote;
 use crate::ide;
 use crate::manifest::{self, LockEntry, RepoSpec, Workspace};
 use crate::quiet;
+use crate::testing;
 use crate::text::{listed, print_table};
 
 const MAX_PARALLEL_REPOS: usize = 8;
@@ -254,6 +255,7 @@ fn sync_repo(
             check: spec.check.as_deref(),
             install: spec.install.as_deref(),
             log: merge_log(ws, name),
+            workspace: &ws.root,
         };
         if ws.manifest.sync.merge_default
             && let Some(merged) = merge_default_branch(&dir, &branch, &after)?
@@ -365,17 +367,32 @@ fn merge_default_branch(dir: &Path, branch: &str, after: &AfterMerge) -> Result<
     }
     let before = git(dir, &["rev-parse", "HEAD"])?;
     let message = format!("Merge {upstream} into {branch}");
-    if !git_ok(
+    let merge = git::run(
         dir,
         &["merge", "--no-edit", "--quiet", "-m", &message, &upstream],
-    ) {
+    )?;
+    if !merge.status.success() {
+        let conflicted = git(dir, &["diff", "--name-only", "--diff-filter=U"])?;
+        let mut log = after.open_log()?;
+        writeln!(log, "$ git merge {upstream}")?;
+        log.write_all(&merge.stdout)?;
+        log.write_all(&merge.stderr)?;
         // A merge refused before it began (untracked files in the way) leaves no MERGE_HEAD.
         if git_ok(dir, &["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]) {
             git(dir, &["merge", "--abort"])?;
         }
-        after.record_refusal("merging conflicted")?;
+        let reason = if conflicted.is_empty() {
+            "git refused the merge".to_string()
+        } else {
+            format!(
+                "merging conflicted in {}",
+                listed(conflicted.lines().map(str::to_string))
+            )
+        };
+        after.record_refusal(&reason)?;
         return Ok(Some(format!(
-            "{new} new on {upstream}; merging conflicted and was rolled back"
+            "{new} new on {upstream}; {reason}, so it was rolled back; {}",
+            after.log.display()
         )));
     }
     let merged = git(dir, &["rev-parse", "HEAD"])?;
@@ -394,11 +411,11 @@ fn merge_default_branch(dir: &Path, branch: &str, after: &AfterMerge) -> Result<
     }
     let mut log = after.open_log()?;
     let failed = if let Some(install) = install
-        && !run_logged(dir, install, &mut log)?
+        && !run_logged(after.workspace, dir, install, &mut log)?
     {
         "installing its dependencies"
     } else if let Some(check) = after.check
-        && !passes(dir, check, &brought_in, &mut log)?
+        && !passes(after.workspace, dir, check, &brought_in, &mut log)?
     {
         "the check"
     } else {
@@ -422,7 +439,7 @@ fn merge_default_branch(dir: &Path, branch: &str, after: &AfterMerge) -> Result<
         None => {
             if let Some(install) = install {
                 // The dependencies go back with the code, or every later run fails on them.
-                run_logged(dir, install, &mut log)?;
+                run_logged(after.workspace, dir, install, &mut log)?;
             }
             format!(
                 "{new} new on {upstream}; merged, but {failed} failed, so the merge was rolled back"
@@ -535,6 +552,7 @@ struct AfterMerge<'a> {
     check: Option<&'a str>,
     install: Option<&'a str>,
     log: PathBuf,
+    workspace: &'a Path,
 }
 
 impl AfterMerge<'_> {
@@ -572,7 +590,13 @@ fn changed_between(dir: &Path, from: &str, to: &str) -> Result<Vec<String>> {
 }
 
 /// `{files}` in the check becomes what the merge brought in: untracked files are not its doing.
-fn passes(dir: &Path, check: &str, brought_in: &[String], log: &mut File) -> Result<bool> {
+fn passes(
+    workspace: &Path,
+    dir: &Path,
+    check: &str,
+    brought_in: &[String],
+    log: &mut File,
+) -> Result<bool> {
     let command = if check.contains(FILES) {
         let files: Vec<String> = brought_in
             .iter()
@@ -586,14 +610,15 @@ fn passes(dir: &Path, check: &str, brought_in: &[String], log: &mut File) -> Res
     } else {
         check.to_string()
     };
-    run_logged(dir, &command, log)
+    run_logged(workspace, dir, &command, log)
 }
 
-fn run_logged(dir: &Path, command: &str, log: &mut File) -> Result<bool> {
+fn run_logged(workspace: &Path, dir: &Path, command: &str, log: &mut File) -> Result<bool> {
     writeln!(log, "$ {command}")?;
     let status = Command::new("sh")
         .args(["-c", command])
         .current_dir(dir)
+        .env(testing::WORKSPACE, workspace)
         .stdout(log.try_clone()?)
         .stderr(log.try_clone()?)
         .status()

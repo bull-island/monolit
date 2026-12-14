@@ -190,7 +190,7 @@ enum Command {
     Link,
     /// Undo `link`: consumers build against the versions they declare again
     Unlink,
-    /// Run the tests of the repos with local changes and of every repo that depends on them
+    /// Run the tests of the repos with local changes, of every repo that depends on them, and of each changed worktree
     Test {
         /// Show which repos would be tested, and why, without running anything
         #[arg(long)]
@@ -204,7 +204,7 @@ enum Command {
         /// Treat these repos as changed instead of looking for local changes
         repos: Vec<String>,
     },
-    /// Run each repo's own format, lint and type-check command, for the repos with local changes
+    /// Run each repo's own format, lint and type-check command, in every clone and worktree with local changes
     Check {
         /// Show which repos would be checked, and how long each is expected to take
         #[arg(long)]
@@ -416,23 +416,25 @@ fn main() -> ExitCode {
                 ErrorKind::DisplayHelp | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
             ) {
                 let asked = usage::asked_for_help(&definition, std::env::args().skip(1));
-                usage::record(&asked, !error.use_stderr());
+                usage::record(&asked, !error.use_stderr(), false);
             }
             error.exit()
         });
     let typed = usage::typed(&definition, &matches);
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
     // Unwinding, not exiting, so that what a command holds is still cleaned up.
+    let mut errored = false;
     let code = match panic::catch_unwind(panic::AssertUnwindSafe(|| run(cli.command))) {
         Ok(Ok(code)) => code,
         Ok(Err(error)) => {
             eprintln!("error: {error:#}");
+            errored = true;
             ExitCode::FAILURE
         }
         Err(panic) if reader_left(panic.as_ref()) => ExitCode::SUCCESS,
         Err(panic) => panic::resume_unwind(panic),
     };
-    usage::record(&typed, code == ExitCode::SUCCESS);
+    usage::record(&typed, code == ExitCode::SUCCESS, errored);
     code
 }
 
@@ -651,6 +653,7 @@ fn run(command: Command) -> Result<ExitCode> {
                     force,
                     quiet,
                     skip_known_failures: false,
+                    changed_only: false,
                 };
                 if check::check(&ws, &repos, &options)? != testing::Outcome::Passed {
                     return Ok(ExitCode::FAILURE);

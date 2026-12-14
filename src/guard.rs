@@ -47,6 +47,11 @@ pub fn scan(ws: &Workspace) -> Result<Vec<Hit>> {
         }
         let upstream = format!("origin/{}", ws.tracked_branch(&lock, name)?);
         hits.extend(scan_repo(name, &dir, &upstream, &words)?);
+        for (worktree, branch) in git::worktrees(&dir) {
+            let upstream = git::branch_upstream(&worktree, &branch)?;
+            let key = format!("{name}@{branch}");
+            hits.extend(scan_repo(&key, &worktree, &upstream, &words)?);
+        }
     }
     Ok(hits)
 }

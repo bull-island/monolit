@@ -2084,7 +2084,7 @@ fn the_generated_block_is_the_table_the_connections_and_four_lines() {
         bullets[1..],
         [
             "- Before creating a branch or worktree: this workspace is in production mode: branches and worktrees are fine; a change that spans repos is a feature (`monolit feature start <name> <repo>...`).",
-            "- Before ending a turn that changed code: run `monolit check`, then `monolit test`; they run only what the change reaches and skip what already passed.",
+            "- Before ending a turn that changed code: run `monolit check`, then `monolit test`; they run only what the change reaches and skip what already passed. They cover each clone and each worktree that differs from its upstream.",
             "- Before starting an agent that will edit a repo: run `monolit hold <repo>`, so its checks wait; when that agent has finished: `monolit release <repo>`, then `monolit check <repo>`, without waiting for agents in other repos.",
             "- After cloning or adding a repo, and whenever unsure what needs doing: run `monolit next`; `monolit --help` lists the rest.",
         ],
@@ -2516,6 +2516,119 @@ frontend    check  1     "
     assert!(
         table.contains("\nbackend     check  0     -        -       -        -     never\n"),
         "{table}"
+    );
+}
+
+/// A worktree of `repo` on a new branch `topic`, outside the clone so the clone stays clean.
+fn add_worktree(fixture: &Fixture, repo: &str) -> PathBuf {
+    let dir = fixture.ws.join(format!("{repo}-topic"));
+    git(
+        &fixture.clone_dir(repo),
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "topic",
+            dir.to_str().unwrap(),
+        ],
+    );
+    dir
+}
+
+#[test]
+fn check_covers_a_worktree_that_differs_from_its_upstream() {
+    let fixture = Fixture::synced();
+    set_repo_line(
+        &fixture,
+        "backend",
+        r#"check = "test ! -f broken.marker && ls {files} > \"$MONOLIT_WORKSPACE/seen\"""#,
+    );
+    let topic = add_worktree(&fixture, "backend");
+    // A worktree level with its upstream is the remote's to check.
+    assert_eq!(
+        monolit(&fixture.ws, &["check"]),
+        "no repo has local commits or edits; nothing to check\n"
+    );
+
+    append(&topic.join("README.md"), "edit\n");
+    let plan = monolit(&fixture.ws, &["check", "--dry-run"]);
+    assert!(
+        row(&plan, "backend@topic").contains("uncommitted changes"),
+        "{plan}"
+    );
+    // The command runs in the worktree, on the worktree's changed files; the clean clone is left out.
+    let output = monolit(&fixture.ws, &["check"]);
+    assert!(
+        output.ends_with("\nrepo           result\nbackend@topic  passed\n"),
+        "{output}"
+    );
+    assert_eq!(fixture.read("seen"), "README.md\n");
+    assert_eq!(timing_lines(&fixture)[0]["repo"], "backend");
+
+    // Naming the repo checks its clone as well.
+    let output = monolit(&fixture.ws, &["check", "backend"]);
+    assert!(row(&output, "backend ").contains("named"), "{output}");
+    assert!(
+        output.ends_with("backend@topic  passed already in this state\n"),
+        "{output}"
+    );
+
+    // The after-turn check blocks once for a new failure in a worktree, and logs it under its name.
+    monolit(&fixture.ws, &["hook", "install", "--check"]);
+    let command = stop_hook(&fixture, " hook verify 1>&2");
+    assert_eq!(run_hook(&fixture.ws, &command).status.code(), Some(0));
+    commit(&topic, "broken.marker", "");
+    let blocked = run_hook(&fixture.ws, &command);
+    assert_eq!(blocked.status.code(), Some(2));
+    let reason = stderr_of(&blocked);
+    assert!(
+        reason.contains("backend@topic  FAILED (exit 1)"),
+        "{reason}"
+    );
+    assert!(
+        fixture
+            .ws
+            .join(".monolit/check-logs/backend@topic.log")
+            .is_file()
+    );
+    assert_eq!(run_hook(&fixture.ws, &command).status.code(), Some(0));
+}
+
+#[test]
+fn test_covers_a_worktree_without_running_what_depends_on_its_repo() {
+    let fixture = Fixture::synced();
+    set_test_commands(
+        &fixture,
+        &[
+            ("shared-lib", "test ! -f broken.marker"),
+            ("backend", "false"),
+        ],
+    );
+    let topic = add_worktree(&fixture, "shared-lib");
+    assert_eq!(
+        monolit(&fixture.ws, &["test"]),
+        "no repo has local commits or edits; nothing to test\n"
+    );
+
+    commit(&topic, "NOTES.md", "work in the worktree\n");
+    let output = monolit(&fixture.ws, &["test"]);
+    assert!(
+        row(&output, "shared-lib@topic").contains("1 local commit(s)"),
+        "{output}"
+    );
+    assert!(
+        output.ends_with("\nrepo              result\nshared-lib@topic  passed\n"),
+        "{output}"
+    );
+
+    fs::write(topic.join("broken.marker"), "").unwrap();
+    let output = monolit_output(&fixture.ws, &["test"]);
+    assert!(!output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.ends_with("shared-lib@topic  FAILED (exit 1)\n"),
+        "{stdout}"
     );
 }
 
@@ -3814,6 +3927,28 @@ shared-lib  NOTES.md:5  half-finished
 }
 
 #[test]
+fn guard_reads_the_lines_a_worktree_would_gain() {
+    let fixture = Fixture::synced();
+    let topic = add_worktree(&fixture, "backend");
+    assert_eq!(
+        monolit(&fixture.ws, &["guard"]),
+        "no guarded word in the lines any repo would gain\n"
+    );
+
+    commit(&topic, "NOTES.md", "first\nrun monolit check\n");
+    let output = monolit_output(&fixture.ws, &["guard"]);
+    assert!(!output.status.success(), "a hit fails the command");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "\
+repo           file:line   word
+backend@topic  NOTES.md:2  monolit
+1 guarded word in lines these repos would gain; take them out before anything is committed
+"
+    );
+}
+
+#[test]
 fn the_after_turn_guard_fails_the_turn_until_the_word_is_gone() {
     let fixture = Fixture::synced();
     monolit(&fixture.ws, &["hook", "install", "--guard", "--test"]);
@@ -4441,12 +4576,27 @@ fn sync_merges_the_default_branch_into_the_working_branch_where_that_is_safe() {
     let before = git(&backend, &["rev-parse", "HEAD"]);
     let output = monolit(&fixture.ws, &["sync", "backend"]);
     assert!(
-        row(&output, "backend")
-            .ends_with("1 new on origin/main; merging conflicted and was rolled back"),
+        row(&output, "backend").contains(
+            "1 new on origin/main; merging conflicted in NEWS.md, so it was rolled back; "
+        ),
         "{output}"
     );
     assert_eq!(git(&backend, &["rev-parse", "HEAD"]), before);
     assert_eq!(git(&backend, &["status", "--porcelain"]), "");
+    // The log names the files, and `next` says which they are without it.
+    assert!(
+        fixture
+            .read(".monolit/logs/merge-check/backend.log")
+            .contains("NEWS.md")
+    );
+    let next = monolit(&fixture.ws, &["next"]);
+    assert!(
+        next.contains(
+            "backend: 1 behind origin/main; the last sync's merge was refused \
+             (merging conflicted in NEWS.md): .monolit/logs/merge-check/backend.log\n"
+        ),
+        "{next}"
+    );
 }
 
 #[test]
@@ -4892,7 +5042,8 @@ fn every_run_in_a_workspace_is_recorded_by_command_and_caller_and_never_by_value
         [
             run(0, "sync", &["<repos>", "--no-map"], "agent", true),
             run(1, "find", &[], "other", true),
-            run(2, "mode", &["<mode>"], "agent", false),
+            // It could not do its work, and said why: an error, not a plain no.
+            json!({"at": now + 2, "command": "mode", "with": ["<mode>"], "caller": "agent", "ok": false, "error": true}),
             run(3, "hook session", &[], "hook", true),
             run(4, "schedule run", &[], "hook", true),
             run(5, "schedule run", &[], "timer", true),
@@ -4947,7 +5098,10 @@ fn usage_counts_the_runs_by_caller_and_names_the_commands_never_run() {
         run(9 * day, "refs", &[], "terminal", true),
         run(3 * day, "sync", &["<repos>"], "agent", true),
         run(2 * day, "sync", &["--rebase", "<repos>"], "terminal", true),
-        run(7_200, "sync", &[], "terminal", false),
+        // A failure that was an error is counted as one; the held turn below is a plain no.
+        json!({"at": now - 7_200, "command": "sync", "with": [], "caller": "terminal", "ok": false, "error": true})
+            .to_string()
+            + "\n",
         run(3_600, "schedule run", &[], "timer", true),
         run(600, "hook verify", &[], "hook", false),
         run(300, "hook verify", &[], "hook", true),
@@ -4965,13 +5119,13 @@ fn usage_counts_the_runs_by_caller_and_names_the_commands_never_run() {
         table,
         "\
 9 runs, the first 9 days ago
-command       agent  terminal  hook  timer  other  failed  last           with
-sync          1      2         -     -      -      1       2 hours ago    --rebase 1, <repos> 2
-hook verify   -      -         2     -      -      1       5 minutes ago
-feature pr    -      -         -     -      1      -       1 minute ago   --help 1
-refs          -      1         -     -      -      -       9 days ago
-schedule run  -      -         -     1      -      -       1 hour ago
-status        1      -         -     -      -      -       2 minutes ago"
+command       agent  terminal  hook  timer  other  failed       last           with
+sync          1      2         -     -      -      1 (1 error)  2 hours ago    --rebase 1, <repos> 2
+hook verify   -      -         2     -      -      1            5 minutes ago
+feature pr    -      -         -     -      1      -            1 minute ago   --help 1
+refs          -      1         -     -      -      -            9 days ago
+schedule run  -      -         -     1      -      -            1 hour ago
+status        1      -         -     -      -      -            2 minutes ago"
     );
     let never: Vec<&str> = never
         .trim_end()
@@ -5011,7 +5165,7 @@ status        1      -         -     -      -      -       2 minutes ago"
         "{output}"
     );
     assert!(
-        row(&output, "sync").ends_with("1       2 hours ago"),
+        row(&output, "sync").ends_with("1 (1 error)  2 hours ago"),
         "{output}"
     );
     assert!(

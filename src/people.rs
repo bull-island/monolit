@@ -102,9 +102,9 @@ mod tests {
 
     #[test]
     fn authors_are_ranked_by_commits_with_their_busiest_areas() {
-        let log = "\0Ana\n\nlibs/canvas/a.ts\nlibs/canvas/b.ts\nREADME.md\n\
+        let log = "\0Ana\n\nlibs/editor/a.ts\nlibs/editor/b.ts\nREADME.md\n\
                    \0Ben\n\napps/web/x.ts\n\
-                   \0Ana\n\nlibs/canvas/c.ts\n\
+                   \0Ana\n\nlibs/editor/c.ts\n\
                    \0renovate[bot]\n\npackage.json\n";
         assert_eq!(
             tally(log),
@@ -112,7 +112,7 @@ mod tests {
                 Contributor {
                     name: "Ana".into(),
                     commits: 2,
-                    areas: vec!["libs/canvas".into(), "(root)".into()],
+                    areas: vec!["libs/editor".into(), "(root)".into()],
                 },
                 Contributor {
                     name: "Ben".into(),

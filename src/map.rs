@@ -17,6 +17,7 @@ use crate::git::{self, Tree};
 use crate::links::{self, Packages};
 use crate::manifest::{Lock, LockEntry, Mode, RepoSpec, Workspace};
 use crate::people::{self, Contributor};
+use crate::status;
 use crate::symbols::{self, Parsed, Symbol};
 use crate::text::{counted, counted_as};
 
@@ -99,9 +100,10 @@ pub fn map(ws: &Workspace) -> Result<()> {
     let mut decisions = Vec::new();
     for (name, repo) in &mapped {
         let connections = links::describe_for(name, &links, artifacts);
+        let default_branch = status::remote_default(&ws.root.join(name));
         fs::write(
             rules_dir.join(rule_file_name(name)),
-            render_rule(name, repo, &connections, layout),
+            render_rule(name, repo, default_branch.as_deref(), &connections, layout),
         )
         .with_context(|| format!("cannot write the rule file for {name}"))?;
         rows.push(index_row(name, &repo.info));
@@ -317,15 +319,32 @@ fn remove_stale_rules(rules_dir: &Path, mapped: &BTreeSet<&str>) -> Result<()> {
     Ok(())
 }
 
-fn render_rule(name: &str, repo: &MappedRepo, connections: &[String], with_layout: bool) -> String {
+/// A clone that tracks some other branch says nothing about where new work starts, so the
+/// remote's default branch is named beside it.
+fn git_fact(name: &str, branch: &str, default: Option<&str>) -> String {
+    let default = match default {
+        Some(default) if default != branch => {
+            format!(" The remote's default branch is `origin/{default}`.")
+        }
+        _ => String::new(),
+    };
+    format!(
+        "- Git: an independent repository; `{name}/` tracks `origin/{branch}`.{default} Run git \
+         as `git -C {name} ...`; its branches, commits and pull requests are its own."
+    )
+}
+
+fn render_rule(
+    name: &str,
+    repo: &MappedRepo,
+    default_branch: Option<&str>,
+    connections: &[String],
+    with_layout: bool,
+) -> String {
     let (entry, info) = (repo.entry, &repo.info);
     let mut facts = vec![
         format!("- Stack: {}", info.stack),
-        format!(
-            "- Git: an independent repository tracking `origin/{}`. Run git as `git -C {name} ...`; \
-             its branches, commits and pull requests are its own.",
-            entry.branch
-        ),
+        git_fact(name, &entry.branch, default_branch),
     ];
     if let Some(build) = &info.build {
         facts.push(format!("- Build, from `{name}/`: `{build}`"));
@@ -690,7 +709,8 @@ fn write_index(
          {connections}{decisions}\
          - Before creating a branch or worktree: this workspace is in {} mode: {}.\n\
          - Before ending a turn that changed code: run `monolit check`, then `monolit test`; \
-         they run only what the change reaches and skip what already passed.\n\
+         they run only what the change reaches and skip what already passed. They cover each \
+         clone and each worktree that differs from its upstream.\n\
          - Before starting an agent that will edit a repo: run `monolit hold <repo>`, so its \
          checks wait; when that agent has finished: `monolit release <repo>`, then \
          `monolit check <repo>`, without waiting for agents in other repos.\n\
@@ -864,6 +884,19 @@ mod tests {
             }
         }
         (files, cache)
+    }
+
+    #[test]
+    fn a_rule_names_the_default_branch_when_the_clone_tracks_another() {
+        assert_eq!(
+            git_fact("api", "main", Some("main")),
+            "- Git: an independent repository; `api/` tracks `origin/main`. Run git as `git -C api ...`; its branches, commits and pull requests are its own."
+        );
+        assert_eq!(
+            git_fact("api", "dev", Some("main")),
+            "- Git: an independent repository; `api/` tracks `origin/dev`. The remote's default branch is `origin/main`. Run git as `git -C api ...`; its branches, commits and pull requests are its own."
+        );
+        assert!(!git_fact("api", "dev", None).contains("default branch"));
     }
 
     #[test]
