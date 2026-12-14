@@ -3119,6 +3119,75 @@ parse_items  fn     py-client/src/py_client/client.py:27  reports/reports/run.py
 }
 
 #[test]
+fn deps_seams_reads_a_repo_from_the_worktree_it_is_run_in() {
+    let fixture = Fixture::synced();
+    let clone = fixture.clone_dir("backend");
+    let worktree = clone.join(".claude/worktrees/more");
+    git(
+        &clone,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "more",
+            worktree.to_str().unwrap(),
+        ],
+    );
+    append(
+        &worktree.join("src/routes.rs"),
+        "\nfn limit() -> usize {\n    shared_lib::validate::MAX_NAME_LEN\n}\n",
+    );
+
+    let from_worktree = "\
+backend is read from its worktree `backend/.claude/worktrees/more`, on branch `more`; other repos from their clones
+backend uses 3 of the 5 public definitions of `shared-lib`
+name           kind    defined in                     used in
+Item           struct  shared-lib/src/model.rs:7      backend/src/routes.rs:1
+MAX_NAME_LEN   const   shared-lib/src/validate.rs:3   backend/src/routes.rs:45
+validate_name  fn      shared-lib/src/validate.rs:20  backend/src/routes.rs:1
+";
+    assert_eq!(monolit(&worktree, &["deps", "--seams"]), from_worktree);
+    assert_eq!(
+        monolit(&worktree.join("src"), &["deps", "--seams"]),
+        from_worktree
+    );
+
+    assert_eq!(
+        monolit(&fixture.ws, &["deps", "--seams"]),
+        "\
+backend uses 2 of the 5 public definitions of `shared-lib`
+name           kind    defined in                     used in
+Item           struct  shared-lib/src/model.rs:7      backend/src/routes.rs:1
+validate_name  fn      shared-lib/src/validate.rs:20  backend/src/routes.rs:1
+backend has 1 worktree; run `monolit deps --seams` from inside one to read that repo from it
+"
+    );
+
+    let output = monolit_output(&worktree, &["deps", "--seams", "--json"]);
+    assert_eq!(
+        stderr_of(&output),
+        from_worktree.lines().next().unwrap().to_string() + "\n"
+    );
+    let seams: Value = serde_json::from_str(&String::from_utf8_lossy(&output.stdout)).unwrap();
+    let names: Vec<&str> = seams
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|seam| seam["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Item", "MAX_NAME_LEN", "validate_name"]);
+
+    git(&worktree, &["switch", "--quiet", "--detach"]);
+    let detached = monolit(&worktree, &["deps", "--seams"]);
+    let commit = git(&worktree, &["rev-parse", "--short", "HEAD"]);
+    assert!(
+        detached.starts_with(&format!("backend is read from its worktree `backend/.claude/worktrees/more`, on commit `{commit}`;")),
+        "{detached}"
+    );
+}
+
+#[test]
 fn the_map_says_how_the_repos_connect() {
     let fixture = Fixture::synced();
     fixture.declare_artifact("command = \"cat README.md\"");

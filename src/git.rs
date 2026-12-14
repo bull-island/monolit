@@ -113,6 +113,14 @@ pub fn default_branch(dir: &Path) -> Result<String> {
 /// The clone's linked worktrees that have a branch checked out: where each is, and its branch.
 /// The clone's own checkout is not among them.
 pub fn worktrees(dir: &Path) -> Vec<(PathBuf, String)> {
+    linked_worktrees(dir)
+        .into_iter()
+        .filter_map(|(path, branch)| Some((path, branch?)))
+        .collect()
+}
+
+/// Every linked worktree of the clone: where it is, and its branch, `None` on a detached HEAD.
+pub fn linked_worktrees(dir: &Path) -> Vec<(PathBuf, Option<String>)> {
     let listing = git(dir, &["worktree", "list", "--porcelain"]).unwrap_or_default();
     listing
         .split("\n\n")
@@ -120,8 +128,8 @@ pub fn worktrees(dir: &Path) -> Vec<(PathBuf, String)> {
         .filter_map(|entry| {
             let field = |name: &str| entry.lines().find_map(|line| line.strip_prefix(name));
             let path = PathBuf::from(field("worktree ")?);
-            let branch = field("branch refs/heads/")?;
-            path.is_dir().then(|| (path, branch.to_string()))
+            let branch = field("branch refs/heads/").map(str::to_string);
+            path.is_dir().then_some((path, branch))
         })
         .collect()
 }

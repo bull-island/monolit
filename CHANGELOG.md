@@ -53,6 +53,24 @@ A session doing this keeps to three rules:
   is reported through it either: what a session finds stays in the session, or
   goes where the owner says.
 
+## 2026-12-14
+
+### Changed
+
+- **`deps --seams` reads a repo from the worktree it is run in.** Run from
+  inside a linked worktree, at any depth, it reads that repo's files from the
+  worktree, and its first line names the repo, the worktree and its branch (or
+  commit, on a detached HEAD). Other repos are read from their clones. Before,
+  every repo was read from its clone, so work in a worktree was not counted.
+- **Run from anywhere else, it names the repos with worktrees.** A line after
+  the tables says which repos on the boundaries shown have worktrees, and how
+  many. Without worktrees the output is as before. With `--json`, both notes
+  go to stderr, and stdout stays one JSON document.
+
+### After updating
+
+- Nothing beyond the install step.
+
 ## 2026-12-11
 
 ### Changed

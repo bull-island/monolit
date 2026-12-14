@@ -8,15 +8,17 @@
 //! does.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 use anyhow::Result;
 use serde::Serialize;
 
+use crate::git;
 use crate::links::{self, Ecosystem, Link, Packages};
 use crate::manifest::Workspace;
 use crate::map;
 use crate::symbols::{Lang, Parsed, Symbol};
-use crate::text::{listed, print_table};
+use crate::text::{counted, listed, print_table};
 
 /// Directories whose code exercises a package but is not part of it.
 const BESIDE_THE_PACKAGE: [&str; 2] = ["benches", "bench"];
@@ -253,7 +255,96 @@ fn crossing<'a>(
 /// producer, package) to the count.
 type Offered = BTreeMap<[String; 3], usize>;
 
-fn find(ws: &Workspace) -> Result<(Vec<Seam>, Offered)> {
+/// A linked worktree of a repo, read in place of its clone.
+struct Worktree {
+    repo: String,
+    dir: PathBuf,
+    /// "branch `topic`", or "commit `1a2b3c4`" on a detached HEAD.
+    head: String,
+}
+
+/// The linked worktree of a managed repo that the current directory is in.
+fn worktree_here(ws: &Workspace) -> Result<Option<Worktree>> {
+    let here = std::env::current_dir()?.canonicalize()?;
+    let mut inside = Vec::new();
+    for repo in ws.manifest.repos.keys() {
+        for (dir, branch) in worktrees_of(ws, repo) {
+            let dir = dir.canonicalize().unwrap_or(dir);
+            if here.starts_with(&dir) {
+                inside.push((repo, dir, branch));
+            }
+        }
+    }
+    // Worktrees usually sit inside their clone, and may sit inside one another: the deepest holds it.
+    let Some((repo, dir, branch)) = inside
+        .into_iter()
+        .max_by_key(|(_, dir, _)| dir.components().count())
+    else {
+        return Ok(None);
+    };
+    let head = match branch {
+        Some(branch) => format!("branch `{branch}`"),
+        None => format!(
+            "commit `{}`",
+            git::git(&dir, &["rev-parse", "--short", "HEAD"])?
+        ),
+    };
+    Ok(Some(Worktree {
+        repo: repo.clone(),
+        dir,
+        head,
+    }))
+}
+
+/// A repo's linked worktrees; none where the clone is missing, so git does not answer for a
+/// repository above it.
+fn worktrees_of(ws: &Workspace, repo: &str) -> Vec<(PathBuf, Option<String>)> {
+    let clone = ws.root.join(repo);
+    if !git::is_repo(&clone) {
+        return Vec::new();
+    }
+    git::linked_worktrees(&clone)
+}
+
+/// What to say before the boundaries and after them: which worktree is read, or else which repos
+/// on them have worktrees that could be.
+fn notes(
+    ws: &Workspace,
+    here: Option<&Worktree>,
+    boundaries: &[(&[String; 3], &usize)],
+) -> (Option<String>, Option<String>) {
+    if let Some(worktree) = here {
+        let root = ws.root.canonicalize().unwrap_or_else(|_| ws.root.clone());
+        let dir = worktree.dir.strip_prefix(&root).unwrap_or(&worktree.dir);
+        let before = format!(
+            "{} is read from its worktree `{}`, on {}; other repos from their clones",
+            worktree.repo,
+            dir.display(),
+            worktree.head
+        );
+        return (Some(before), None);
+    }
+    let repos: BTreeSet<&str> = boundaries
+        .iter()
+        .flat_map(|([consumer, producer, _], _)| [consumer.as_str(), producer.as_str()])
+        .collect();
+    let counts: Vec<String> = repos
+        .into_iter()
+        .filter_map(|repo| match worktrees_of(ws, repo).len() {
+            0 => None,
+            count => Some(format!("{repo} has {}", counted(count, "worktree"))),
+        })
+        .collect();
+    let after = (!counts.is_empty()).then(|| {
+        format!(
+            "{}; run `monolit deps --seams` from inside one to read that repo from it",
+            listed(counts)
+        )
+    });
+    (None, after)
+}
+
+fn find(ws: &Workspace, here: Option<&Worktree>) -> Result<(Vec<Seam>, Offered)> {
     let lock = ws.lock()?;
     let scanned = links::scan_all(ws)?;
     let repos: Vec<(&str, &Packages)> = scanned
@@ -268,7 +359,11 @@ fn find(ws: &Workspace) -> Result<(Vec<Seam>, Offered)> {
         .flat_map(|link| [&link.consumer, &link.producer])
     {
         if !index.contains_key(repo.as_str()) {
-            index.insert(repo, map::current(ws, &lock, repo)?);
+            let dir = match here {
+                Some(worktree) if worktree.repo == *repo => worktree.dir.clone(),
+                _ => ws.root.join(repo),
+            };
+            index.insert(repo, map::current(ws, &lock, repo, &dir)?);
         }
     }
 
@@ -370,19 +465,25 @@ pub fn seams(ws: &Workspace, only: &[String], json: bool) -> Result<()> {
     for repo in only {
         ws.require(repo)?;
     }
-    let (mut seams, sizes) = find(ws)?;
+    let here = worktree_here(ws)?;
+    let (mut seams, sizes) = find(ws, here.as_ref())?;
     let wanted = |consumer: &str, producer: &str| {
         only.is_empty() || only.iter().any(|repo| repo == consumer || repo == producer)
     };
     seams.retain(|seam| wanted(&seam.consumer, &seam.producer));
-    if json {
-        println!("{}", serde_json::to_string_pretty(&seams)?);
-        return Ok(());
-    }
     let boundaries: Vec<(&[String; 3], &usize)> = sizes
         .iter()
         .filter(|([consumer, producer, _], _)| wanted(consumer, producer))
         .collect();
+    let (before, after) = notes(ws, here.as_ref(), &boundaries);
+    if json {
+        // Stdout stays one JSON document.
+        for note in before.iter().chain(&after) {
+            eprintln!("{note}");
+        }
+        println!("{}", serde_json::to_string_pretty(&seams)?);
+        return Ok(());
+    }
     if boundaries.is_empty() {
         match only {
             [] => println!("no repo in this workspace depends on another"),
@@ -394,6 +495,9 @@ pub fn seams(ws: &Workspace, only: &[String], json: bool) -> Result<()> {
         return Ok(());
     }
 
+    if let Some(before) = before {
+        println!("{before}");
+    }
     for (index, ([consumer, producer, package], public)) in boundaries.into_iter().enumerate() {
         if index > 0 {
             println!();
@@ -456,6 +560,9 @@ pub fn seams(ws: &Workspace, only: &[String], json: bool) -> Result<()> {
                 .collect();
             print_table(["name", "kind", "defined in", "used in"], &rows);
         }
+    }
+    if let Some(after) = after {
+        println!("{after}");
     }
     Ok(())
 }

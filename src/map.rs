@@ -221,9 +221,15 @@ fn parse(path: &str, source: &[u8]) -> Parsed {
 /// that differs in the working tree parsed afresh.
 ///
 /// An index from another version is an error: answering from the few files that differ would look
-/// like an answer about the whole repo.
-pub fn current(ws: &Workspace, lock: &Lock, name: &str) -> Result<BTreeMap<String, Parsed>> {
-    Ok(current_cache(ws, lock, name)?
+/// like an answer about the whole repo. The working tree is read at `dir`: the clone or one of its
+/// linked worktrees.
+pub fn current(
+    ws: &Workspace,
+    lock: &Lock,
+    name: &str,
+    dir: &Path,
+) -> Result<BTreeMap<String, Parsed>> {
+    Ok(cache_in(ws, lock, name, dir)?
         .files
         .into_iter()
         .map(|(path, file)| (path, file.parsed))
@@ -231,8 +237,11 @@ pub fn current(ws: &Workspace, lock: &Lock, name: &str) -> Result<BTreeMap<Strin
 }
 
 fn current_cache(ws: &Workspace, lock: &Lock, name: &str) -> Result<Cache> {
-    let dir = ws.root.join(name);
-    if !lock.repos.contains_key(name) || !git::is_repo(&dir) {
+    cache_in(ws, lock, name, &ws.root.join(name))
+}
+
+fn cache_in(ws: &Workspace, lock: &Lock, name: &str, dir: &Path) -> Result<Cache> {
+    if !lock.repos.contains_key(name) || !git::is_repo(dir) {
         return Ok(Cache::default());
     }
     let mut cache = load_cache(ws, name);
@@ -242,7 +251,7 @@ fn current_cache(ws: &Workspace, lock: &Lock, name: &str) -> Result<Cache> {
         );
     }
     let mapped_at = std::mem::take(&mut cache.commit);
-    overlay_working_tree(&dir, &mapped_at, &mut cache).with_context(|| {
+    overlay_working_tree(dir, &mapped_at, &mut cache).with_context(|| {
         format!(
             "cannot compare {name} with the commit its symbol index was made at; `monolit map` makes a new one"
         )

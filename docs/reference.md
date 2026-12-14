@@ -457,6 +457,10 @@ validate_name  fn      shared-lib/src/validate.rs:20  backend/src/routes.rs:1
   a Python subclass, or a class that `extends` or `implements`.
 - It reads the symbol index, for Rust, Python, TypeScript and JavaScript, and
   like `find` it counts work that is not committed yet.
+- Run from inside a linked worktree of a repo, it reads that repo from the
+  worktree and says so in its first line. Other repos are read from their
+  clones. Run from anywhere else, it names the repos on the boundaries shown
+  that have worktrees. With `--json`, these notes go to stderr.
 - Names are matched as names; nothing is type-checked. What is reached only
   through a glob import, under another name after a re-export, or as a method
   on a value is not seen. A name the package defines in several places is
