@@ -34,10 +34,8 @@ If `cargo` is not found, run `source "$HOME/.cargo/env"` first.
 - `src/sync.rs` `sync`
 - `src/schedule.rs` `schedule ...`: the launchd agent that runs `sync` on a timer
 - `src/hook.rs` `hook ...`: the Claude Code hooks: snapshot and sync at session start, checks after a turn
-- `src/symbols.rs`, `src/detect.rs`, `src/map.rs` the code map and `find`
+- `src/detect.rs`, `src/map.rs`, `src/adr.rs` the map: each repo's stack and commands, the generated block and rule files, and the decision records `adrs` lists
 - `src/suggest.rs` `deps --suggest`: dependency clean-ups worth proposing
-- `src/uses.rs`, `src/seams.rs` `deps --seams`: what each file imports and builds on, and the definitions that cross each boundary between repos
-- `src/refs.rs` `refs`: uses of a name across repos, by `git grep`
 - `src/forge.rs`, `src/feature.rs` pull requests through `gh`, and `feature ...`
 - `src/testing.rs` `test`: which repos a local change reaches, and running their tests; the runner `check` shares
 - `src/check.rs`, `src/timings.rs` `check` (also in the background) and `timings`
@@ -52,7 +50,7 @@ If `cargo` is not found, run `source "$HOME/.cargo/env"` first.
 - `src/links.rs`, `src/artifact.rs` `deps`, `link`, `unlink`, `artifact ...`
 - `src/text.rs` how output is laid out and worded: tables, counts, lists cut short
 - `fixtures/` four small repos the tests clone; `tests/fake_gh.py` stands in for `gh`
-- `bench/` measures the map with headless Claude Code runs; `bench/score_seams.py` scores the seams against git history, and spends no tokens
+- `bench/` measures the map with headless Claude Code runs
 - `docs/reference.md` every command and the roadmap; `docs/images/` the README's diagrams and GIFs; `docs/demos.py` records the GIFs
 
 ## Rules of the design
@@ -88,6 +86,10 @@ If `cargo` is not found, run `source "$HOME/.cargo/env"` first.
 - Snapshots, units and checks must not write into a clone, its `.git` included:
   no stash, ref or object. Read with git, store under `.monolit/`.
 - Tests that depend on the time set `MONOLIT_NOW` (seconds since 1970).
-- Changing what a parsed file holds (`symbols::Parsed`) needs a new
-  `CACHE_VERSION` in `src/map.rs`. Readers refuse an index of another version,
-  so `find` and `deps --seams` fail until the next `map` or `sync`.
+- Changing what is read from a decision record (`adr::Adr`) needs a new
+  `CACHE_VERSION` in `src/map.rs`. `adrs` refuses a list of another version,
+  so it fails until the next `map` or `sync`.
+- The map does not index source code. `find`, `refs` and `deps --seams` were
+  removed on 2026-12-14 because a week of use showed agents searching by hand
+  instead (`OPINIONS.md` has the numbers). Do not bring a lookup command back
+  without evidence that one would be used.

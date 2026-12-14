@@ -348,9 +348,7 @@ fn sync_of_named_repos_leaves_the_others_untouched() {
     );
     assert_eq!(
         output,
-        format!(
-            "repo      upstream  result\nfrontend  {frontend}   cloned\nmap: 3 repos, 4 files parsed, 9 unchanged\n"
-        )
+        format!("repo      upstream  result\nfrontend  {frontend}   cloned\nmap: 3 repos\n")
     );
     // The clean sibling that is behind was neither fetched nor moved.
     assert_eq!(git(&library, &["rev-parse", "HEAD"]), before);
@@ -923,7 +921,6 @@ fn schedule_installs_reports_and_removes_a_launchd_agent() {
 #[test]
 fn nothing_generated_names_the_people_in_a_repos_history() {
     let fixture = Fixture::synced();
-    map_with_layout(&fixture);
     let mut generated = vec![
         fixture.ws.join("CLAUDE.md"),
         fixture.ws.join("monolit.lock"),
@@ -942,12 +939,6 @@ fn nothing_generated_names_the_people_in_a_repos_history() {
             assert!(!text.contains(identity), "{}:\n{text}", path.display());
         }
     }
-}
-
-/// Ask for the per-repo listing of files and definitions, which is off by default.
-fn map_with_layout(fixture: &Fixture) -> String {
-    append(&fixture.ws.join("monolit.toml"), "\n[map]\nlayout = true\n");
-    monolit(&fixture.ws, &["map"])
 }
 
 #[test]
@@ -983,39 +974,12 @@ fn map_writes_the_index_and_a_path_scoped_rule_per_repo() {
         "{backend}"
     );
     assert!(
-        !backend.contains("routes.rs"),
-        "files are listed only on request:\n{backend}"
-    );
-    map_with_layout(&fixture);
-    let backend = fixture.read(".claude/rules/monolit-backend.md");
-    assert!(
-        backend.contains("  - `routes.rs`: Route, routes, health, list_items"),
-        "{backend}"
-    );
-    assert!(
-        !backend.contains("seed_items"),
-        "private helpers stay out of the map:\n{backend}"
+        !backend.contains("routes.rs") && !backend.contains("monolit find"),
+        "a rule lists no source files, and names no command that is gone:\n{backend}"
     );
     assert!(
         backend.contains("- Read first: `backend/README.md`"),
         "{backend}"
-    );
-
-    let frontend = fixture.read(".claude/rules/monolit-frontend.md");
-    assert!(
-        frontend
-            .contains("- `src/` (1 test or example file)\n  - `index.ts`: formatItem, renderItems"),
-        "{frontend}"
-    );
-    assert!(
-        frontend.contains("  - `client.ts`: DEFAULT_BASE_URL, ApiClient"),
-        "{frontend}"
-    );
-
-    let py_client = fixture.read(".claude/rules/monolit-py-client.md");
-    assert!(
-        py_client.contains("  - `client.py`: DEFAULT_BASE_URL, Client, parse_items"),
-        "{py_client}"
     );
 }
 
@@ -1113,26 +1077,6 @@ fn the_map_recognises_jvm_builds_task_runners_and_infrastructure() {
 }
 
 #[test]
-fn map_only_reparses_files_whose_content_changed() {
-    let fixture = Fixture::synced();
-    let output = map_with_layout(&fixture);
-    assert!(output.contains("0 files parsed, 17 unchanged"), "{output}");
-
-    let source = "pub fn validate_sku(sku: &str) -> bool {\n    !sku.is_empty()\n}\n";
-    fixture.push_upstream("shared-lib", "src/validate.rs", source);
-    let output = monolit(&fixture.ws, &["sync"]);
-    assert!(output.contains("1 files parsed, 16 unchanged"), "{output}");
-
-    let rule = fixture.read(".claude/rules/monolit-shared-lib.md");
-    assert!(rule.contains("  - `validate.rs`: validate_sku"), "{rule}");
-    let found = monolit(&fixture.ws, &["find", "validate_sku"]);
-    assert_eq!(
-        found,
-        "shared-lib/src/validate.rs:1: pub fn validate_sku(sku: &str) -> bool\n"
-    );
-}
-
-#[test]
 fn the_map_follows_upstream_not_the_local_branch() {
     let fixture = Fixture::synced();
     fixture.start_feature(
@@ -1213,110 +1157,6 @@ fn map_skips_a_repo_the_lock_names_but_this_machine_has_not_cloned() {
     assert!(index.contains("| `backend/` |"), "{index}");
 }
 
-#[test]
-fn find_searches_every_repo_and_puts_exact_matches_first() {
-    let fixture = Fixture::synced();
-
-    // Run from deep inside one repo: the workspace is found by walking up.
-    let output = monolit(&fixture.clone_dir("backend").join("src"), &["find", "item"]);
-    let lines: Vec<&str> = output.lines().collect();
-    assert_eq!(
-        lines[..3],
-        [
-            "frontend/src/api/types.ts:4: interface Item",
-            "py-client/src/py_client/models.py:5: class Item",
-            "shared-lib/src/model.rs:7: pub struct Item",
-        ]
-    );
-    assert!(lines.contains(&"shared-lib/src/model.rs:14: Item::new: pub fn new(id: u64, name: &str, quantity: u32) -> Self"));
-    assert!(lines.contains(&"backend/src/routes.rs:33: pub fn list_items() -> Vec<Item>"));
-
-    assert!(
-        monolit(&fixture.ws, &["find", "nosuchthing"])
-            .contains("no definition or decision matching")
-    );
-}
-
-#[test]
-fn an_index_from_another_version_is_refused_and_not_answered_from() {
-    let fixture = Fixture::synced();
-    // An older monolit wrote this repo's index, and one of its files has been edited since.
-    let cache = fixture.ws.join(".monolit/cache/backend.json");
-    let mut index: Value = serde_json::from_str(&fs::read_to_string(&cache).unwrap()).unwrap();
-    index["version"] = json!(1);
-    fs::write(&cache, index.to_string()).unwrap();
-    append(
-        &fixture.clone_dir("backend").join("src/routes.rs"),
-        "\npub fn draft_route() {}\n",
-    );
-
-    // The edited file alone could be parsed, and would pass for the whole repo.
-    let remedy = "the symbol index of backend is missing or from another version of monolit; run `monolit map` (or `monolit sync`) first";
-    for lookup in [&["find", "item"][..], &["deps", "--seams"]] {
-        let output = monolit_output(&fixture.ws, lookup);
-        assert!(!output.status.success(), "{lookup:?}");
-        assert_eq!(String::from_utf8_lossy(&output.stdout), "", "{lookup:?}");
-        assert!(stderr_of(&output).contains(remedy), "{lookup:?}");
-    }
-
-    monolit(&fixture.ws, &["map"]);
-    assert!(monolit(&fixture.ws, &["find", "item"]).contains("backend/src/routes.rs:33:"));
-    assert!(monolit(&fixture.ws, &["deps", "--seams"]).starts_with("backend uses 2 of the 5"));
-}
-
-#[test]
-fn a_sync_that_skips_the_map_does_not_leave_lookups_on_the_old_commit() {
-    let fixture = Fixture::synced();
-    fixture.push_upstream("shared-lib", "src/extra.rs", "pub fn brand_new() {}\n");
-    // The lock and the checkout move on; the index is still of the commit before.
-    assert!(
-        row(&monolit(&fixture.ws, &["sync", "--no-map"]), "shared-lib").contains("fast-forwarded")
-    );
-    assert_eq!(
-        monolit(&fixture.ws, &["find", "brand_new"]),
-        "shared-lib/src/extra.rs:1: pub fn brand_new()\n"
-    );
-    assert!(
-        monolit(&fixture.ws, &["deps", "--seams"])
-            .starts_with("backend uses 2 of the 6 public definitions of `shared-lib`\n")
-    );
-}
-
-#[test]
-fn find_sees_local_branches_edits_and_new_files() {
-    let fixture = Fixture::synced();
-    fixture.start_feature(
-        "frontend",
-        "src/extra.ts",
-        "export function extra(): void {}\n",
-    );
-    fs::write(
-        fixture.clone_dir("frontend").join("src/scratch.ts"),
-        "export function scratchpad(): void {}\n",
-    )
-    .unwrap();
-    let routes = fixture.clone_dir("backend").join("src/routes.rs");
-    let edited = format!(
-        "{}\npub fn draft_route() {{}}\n",
-        fs::read_to_string(&routes).unwrap()
-    );
-    fs::write(&routes, edited).unwrap();
-    fs::remove_file(
-        fixture
-            .clone_dir("py-client")
-            .join("src/py_client/models.py"),
-    )
-    .unwrap();
-
-    assert_eq!(
-        monolit(&fixture.ws, &["find", "extra"]),
-        "frontend/src/extra.ts:1: function extra(): void\n"
-    );
-    assert!(monolit(&fixture.ws, &["find", "scratchpad"]).contains("frontend/src/scratch.ts:1:"));
-    assert!(monolit(&fixture.ws, &["find", "draft_route"]).contains("backend/src/routes.rs:"));
-    assert!(!monolit(&fixture.ws, &["find", "item"]).contains("py-client/src/py_client/models.py"));
-}
-
 /// A synced workspace plus `orders`, with ADRs in `docs/adr/`, and `handbook`, with them in `decisions/`.
 fn with_decisions() -> Fixture {
     let fixture = Fixture::synced();
@@ -1351,13 +1191,13 @@ fn with_decisions() -> Fixture {
 }
 
 #[test]
-fn decision_records_are_listed_in_the_map_by_adrs_and_by_find() {
+fn decision_records_are_listed_in_the_map_and_by_adrs() {
     let fixture = with_decisions();
 
     let index = fixture.read("CLAUDE.md");
     assert!(
         index.contains(
-            "Architecture decision records (`monolit adrs <repo>` lists them; `monolit find` matches their titles):\n\n\
+            "Architecture decision records (`monolit adrs <repo>` lists them):\n\n\
              - `handbook/`: 1 ADR in `decisions/`, not in `docs/adr/` (newest 2023-03-24)\n\
              - `orders/`: 2 ADRs in `docs/adr/` (newest 2026-11-03)\n\n"
         ),
@@ -1386,23 +1226,56 @@ fn decision_records_are_listed_in_the_map_by_adrs_and_by_find() {
             .success()
     );
 
-    assert_eq!(
-        monolit(&fixture.ws, &["find", "postgres"]),
-        "orders/docs/adr/2026-11-03-store-orders-in-postgres.md: decision (2026-11-03, Accepted): Store orders in Postgres\n"
-    );
-    // A definition and a decision can both match; definitions come first.
-    let found = monolit(&fixture.ws, &["find", "item"]);
-    assert!(
-        found.starts_with("frontend/src/api/types.ts:4: interface Item\n"),
-        "{found}"
-    );
-
-    // An ADR written but not yet pushed is seen, as uncommitted code is.
+    // An ADR written but not yet pushed is seen.
     fs::write(
         fixture.clone_dir("orders").join("docs/adr/0003-shard.md"),
         "# Shard the orders table\n",
     )
     .unwrap();
+    assert!(
+        monolit(&fixture.ws, &["adrs", "orders"])
+            .ends_with("orders/docs/adr/0003-shard.md: decision (undated, status unknown): Shard the orders table\n")
+    );
+}
+
+#[test]
+fn decision_records_read_by_another_version_are_refused_and_not_answered_from() {
+    let fixture = with_decisions();
+    // An older monolit read this repo's records, and one has been written since.
+    let cache = fixture.ws.join(".monolit/cache/orders.json");
+    let mut records: Value = serde_json::from_str(&fs::read_to_string(&cache).unwrap()).unwrap();
+    records["version"] = json!(1);
+    fs::write(&cache, records.to_string()).unwrap();
+    fs::write(
+        fixture.clone_dir("orders").join("docs/adr/0003-shard.md"),
+        "# Shard the orders table\n",
+    )
+    .unwrap();
+
+    // The new record alone could be read, and would pass for the whole list.
+    let output = monolit_output(&fixture.ws, &["adrs", "orders"]);
+    assert!(!output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+    assert!(
+        stderr_of(&output).contains("orders has not been mapped by this version of monolit; run `monolit map` (or `monolit sync`) first"),
+        "{}",
+        stderr_of(&output)
+    );
+
+    monolit(&fixture.ws, &["map"]);
+    assert_eq!(monolit(&fixture.ws, &["adrs", "orders"]).lines().count(), 3);
+}
+
+#[test]
+fn a_sync_that_skips_the_map_does_not_leave_the_decisions_on_the_old_commit() {
+    let fixture = with_decisions();
+    fixture.push_upstream(
+        "orders",
+        "docs/adr/0003-shard.md",
+        "# Shard the orders table\n",
+    );
+    // The lock and the checkout move on; the list is still of the commit before.
+    assert!(row(&monolit(&fixture.ws, &["sync", "--no-map"]), "orders").contains("fast-forwarded"));
     assert!(
         monolit(&fixture.ws, &["adrs", "orders"])
             .ends_with("orders/docs/adr/0003-shard.md: decision (undated, status unknown): Shard the orders table\n")
@@ -2090,12 +1963,7 @@ fn the_generated_block_is_the_table_the_connections_and_four_lines() {
     );
     // What it no longer says on every turn is one command away.
     let help = monolit(&fixture.ws, &["--help"]);
-    for moved in [
-        "monolit find <name>",
-        "monolit refs <name>",
-        "monolit deps --suggest",
-        "monolit deps --seams",
-    ] {
+    for moved in ["monolit adrs [repo]", "monolit deps --suggest"] {
         assert!(!block.contains(moved), "{block}");
         assert!(help.contains(moved), "{help}");
     }
@@ -2217,7 +2085,7 @@ fn prototype_mode_refuses_new_branches_and_worktrees_and_says_so_in_one_line() {
         output,
         "\
 prototype: one branch per repo and nothing committed: do not create branches or worktrees; mark off each piece of work with `monolit unit start <name>` and `monolit unit done`
-map: 4 repos, 0 files parsed, 17 unchanged
+map: 4 repos
 the hook that refuses new branches and worktrees is installed in .claude/settings.json
 "
     );
@@ -3001,186 +2869,10 @@ fn a_dependency_only_development_needs_is_marked_wherever_it_is_named() {
 }
 
 #[test]
-fn deps_seams_lists_the_definitions_that_cross_each_boundary() {
-    let fixture = Fixture::synced();
-    assert_eq!(
-        monolit(&fixture.ws, &["deps", "--seams"]),
-        "\
-backend uses 2 of the 5 public definitions of `shared-lib`
-name           kind    defined in                     used in
-Item           struct  shared-lib/src/model.rs:7      backend/src/routes.rs:1
-validate_name  fn      shared-lib/src/validate.rs:20  backend/src/routes.rs:1
-"
-    );
-    assert_eq!(
-        monolit(&fixture.ws, &["deps", "--seams", "frontend"]),
-        "no dependency between repos has frontend on either side\n"
-    );
-    let output = monolit_output(&fixture.ws, &["deps", "--seams", "nowhere"]);
-    assert!(stderr_of(&output).contains("nowhere is not a repo in this workspace"));
-
-    // A Python consumer and a TypeScript one, each with a class built on the producer's.
-    fixture.add_repo(
-        "reports",
-        &[
-            (
-                "pyproject.toml",
-                "[project]\nname = \"reports\"\ndependencies = [\"py-client>=0.1\"]\n",
-            ),
-            (
-                "reports/run.py",
-                "from py_client.client import Client, parse_items\nimport py_client\n\n\nclass Cached(Client):\n    pass\n\n\ndef run():\n    return py_client.models.Item\n",
-            ),
-        ],
-    );
-    fixture.add_repo(
-        "admin",
-        &[
-            (
-                "package.json",
-                r#"{"name": "admin", "dependencies": {"frontend": "^0.1.0"}}"#,
-            ),
-            (
-                "src/main.ts",
-                "import { ApiClient, formatItem } from \"frontend\";\n\nexport class AdminClient extends ApiClient {}\n",
-            ),
-        ],
-    );
-    monolit(&fixture.ws, &["sync"]);
-    assert_eq!(
-        monolit(&fixture.ws, &["deps", "--seams", "reports", "admin"]),
-        "\
-admin uses 2 of the 6 public definitions of `frontend`
-name        kind   defined in                    used in              implemented by
-ApiClient   class  frontend/src/api/client.ts:5  admin/src/main.ts:1  AdminClient (admin/src/main.ts:3)
-formatItem  fn     frontend/src/index.ts:4       admin/src/main.ts:1
-
-reports uses 3 of the 4 public definitions of `py-client`
-name         kind   defined in                            used in                    implemented by
-Client       class  py-client/src/py_client/client.py:10  reports/reports/run.py:1   Cached (reports/reports/run.py:5)
-Item         class  py-client/src/py_client/models.py:5   reports/reports/run.py:10
-parse_items  fn     py-client/src/py_client/client.py:27  reports/reports/run.py:1
-"
-    );
-
-    // Work that is not committed yet counts, as it does for `find`.
-    append(
-        &fixture.clone_dir("backend").join("src/routes.rs"),
-        "\nfn limit() -> usize {\n    shared_lib::validate::MAX_NAME_LEN\n}\n",
-    );
-    let output = monolit(&fixture.ws, &["deps", "--seams", "backend"]);
-    assert!(
-        output.starts_with("backend uses 3 of the 5 public definitions of `shared-lib`\n"),
-        "{output}"
-    );
-    let limit = row(&output, "MAX_NAME_LEN");
-    assert!(
-        limit.contains("const   shared-lib/src/validate.rs:3")
-            && limit.contains("backend/src/routes.rs:"),
-        "{output}"
-    );
-
-    // `--json` gives every seam in full, for whatever wants to read them.
-    let seams: Value = serde_json::from_str(&monolit(
-        &fixture.ws,
-        &["deps", "--seams", "--json", "reports"],
-    ))
-    .unwrap();
-    let client = seams
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|seam| seam["name"] == "Client")
-        .unwrap();
-    assert_eq!(
-        *client,
-        json!({
-            "consumer": "reports",
-            "producer": "py-client",
-            "package": "py-client",
-            "name": "Client",
-            "kind": "class",
-            "defined": {"file": "py-client/src/py_client/client.py", "line": 10},
-            "used": [{"file": "reports/reports/run.py", "line": 1}],
-            "implemented": [{"by": "Cached", "file": "reports/reports/run.py", "line": 5}],
-        })
-    );
-}
-
-#[test]
-fn deps_seams_reads_a_repo_from_the_worktree_it_is_run_in() {
-    let fixture = Fixture::synced();
-    let clone = fixture.clone_dir("backend");
-    let worktree = clone.join(".claude/worktrees/more");
-    git(
-        &clone,
-        &[
-            "worktree",
-            "add",
-            "--quiet",
-            "-b",
-            "more",
-            worktree.to_str().unwrap(),
-        ],
-    );
-    append(
-        &worktree.join("src/routes.rs"),
-        "\nfn limit() -> usize {\n    shared_lib::validate::MAX_NAME_LEN\n}\n",
-    );
-
-    let from_worktree = "\
-backend is read from its worktree `backend/.claude/worktrees/more`, on branch `more`; other repos from their clones
-backend uses 3 of the 5 public definitions of `shared-lib`
-name           kind    defined in                     used in
-Item           struct  shared-lib/src/model.rs:7      backend/src/routes.rs:1
-MAX_NAME_LEN   const   shared-lib/src/validate.rs:3   backend/src/routes.rs:45
-validate_name  fn      shared-lib/src/validate.rs:20  backend/src/routes.rs:1
-";
-    assert_eq!(monolit(&worktree, &["deps", "--seams"]), from_worktree);
-    assert_eq!(
-        monolit(&worktree.join("src"), &["deps", "--seams"]),
-        from_worktree
-    );
-
-    assert_eq!(
-        monolit(&fixture.ws, &["deps", "--seams"]),
-        "\
-backend uses 2 of the 5 public definitions of `shared-lib`
-name           kind    defined in                     used in
-Item           struct  shared-lib/src/model.rs:7      backend/src/routes.rs:1
-validate_name  fn      shared-lib/src/validate.rs:20  backend/src/routes.rs:1
-backend has 1 worktree; run `monolit deps --seams` from inside one to read that repo from it
-"
-    );
-
-    let output = monolit_output(&worktree, &["deps", "--seams", "--json"]);
-    assert_eq!(
-        stderr_of(&output),
-        from_worktree.lines().next().unwrap().to_string() + "\n"
-    );
-    let seams: Value = serde_json::from_str(&String::from_utf8_lossy(&output.stdout)).unwrap();
-    let names: Vec<&str> = seams
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|seam| seam["name"].as_str().unwrap())
-        .collect();
-    assert_eq!(names, ["Item", "MAX_NAME_LEN", "validate_name"]);
-
-    git(&worktree, &["switch", "--quiet", "--detach"]);
-    let detached = monolit(&worktree, &["deps", "--seams"]);
-    let commit = git(&worktree, &["rev-parse", "--short", "HEAD"]);
-    assert!(
-        detached.starts_with(&format!("backend is read from its worktree `backend/.claude/worktrees/more`, on commit `{commit}`;")),
-        "{detached}"
-    );
-}
-
-#[test]
 fn the_map_says_how_the_repos_connect() {
     let fixture = Fixture::synced();
     fixture.declare_artifact("command = \"cat README.md\"");
-    map_with_layout(&fixture);
+    monolit(&fixture.ws, &["map"]);
     let pinned = git(
         &fixture.clone_dir("shared-lib"),
         &["rev-parse", "--short=7", "HEAD"],
@@ -3221,10 +2913,6 @@ fn the_map_says_how_the_repos_connect() {
         frontend.contains(
             "- `frontend/openapi.json` is a copy of the `openapi` artifact generated by `backend/`. Do not edit it by hand"
         ),
-        "{frontend}"
-    );
-    assert!(
-        frontend.contains("- elsewhere: 5 files with no public definitions"),
         "{frontend}"
     );
     let py_client = fixture.read(".claude/rules/monolit-py-client.md");
@@ -4451,43 +4139,6 @@ each unit's own change to a shared file is in .monolit/units/<unit>/<repo>.patch
 }
 
 #[test]
-fn refs_lists_every_use_of_a_name_across_repos_including_new_files() {
-    let fixture = Fixture::synced();
-    fs::write(
-        fixture.clone_dir("frontend").join("new.ts"),
-        "// mirrors validate_name on the server\n",
-    )
-    .unwrap();
-
-    let output = monolit(&fixture.ws, &["refs", "validate_name"]);
-    assert_eq!(
-        output,
-        "\
-repo        uses
-backend     2 line(s) in 1 file(s)
-frontend    1 line(s) in 1 file(s)
-shared-lib  4 line(s) in 2 file(s)
-
-backend/src/routes.rs:1: use shared_lib::{validate_name, Item};
-backend/src/routes.rs:36: .filter(|item| validate_name(&item.name).is_ok())
-
-frontend/new.ts:1: // mirrors validate_name on the server
-
-shared-lib/src/lib.rs:7: pub use validate::{validate_name, ValidationError};
-shared-lib/src/validate.rs:20: pub fn validate_name(name: &str) -> Result<(), ValidationError> {
-shared-lib/src/validate.rs:41: assert_eq!(validate_name(\"  \"), Err(ValidationError::Empty));
-shared-lib/src/validate.rs:46: assert_eq!(validate_name(\"widget\"), Ok(()));
-"
-    );
-
-    // Whole words only.
-    assert_eq!(
-        monolit(&fixture.ws, &["refs", "validate_nam"]),
-        "no use of \"validate_nam\" in any repo\n"
-    );
-}
-
-#[test]
 fn deps_suggest_points_out_stale_pins_and_mixed_versions() {
     let fixture = Fixture::synced();
     assert_eq!(
@@ -5019,18 +4670,18 @@ fn usage_lines(fixture: &Fixture) -> Vec<Value> {
 fn a_reader_that_stops_reading_is_no_failure() {
     let fixture = Fixture::synced();
     let before = usage_lines(&fixture).len();
-    // `monolit find item | head -1`, once `head` has gone.
+    // `monolit adrs | head -1`, once `head` has gone.
     let (reader, writer) = std::io::pipe().unwrap();
     drop(reader);
     let output = run(Command::new(env!("CARGO_BIN_EXE_monolit"))
         .current_dir(&fixture.ws)
-        .args(["find", "item"])
+        .args(["adrs"])
         .stdout(writer));
     assert_eq!(String::from_utf8_lossy(&output.stderr), "");
     assert!(output.status.success());
     let runs = usage_lines(&fixture);
     assert_eq!(runs.len(), before + 1, "a run cut short is still a run");
-    assert_eq!(runs[before]["command"], "find");
+    assert_eq!(runs[before]["command"], "adrs");
     assert_eq!(runs[before]["ok"], true);
 }
 
@@ -5055,7 +4706,7 @@ fn every_run_in_a_workspace_is_recorded_by_command_and_caller_and_never_by_value
     );
     // From anywhere inside the workspace, and with nothing to say who it is.
     assert!(
-        monolit_as(&inside, now + 1, &[], &["find", "serve"])
+        monolit_as(&inside, now + 1, &[], &["adrs"])
             .status
             .success()
     );
@@ -5094,7 +4745,7 @@ fn every_run_in_a_workspace_is_recorded_by_command_and_caller_and_never_by_value
         usage_lines(&fixture),
         [
             run(0, "sync", &["<repos>", "--no-map"], "agent", true),
-            run(1, "find", &[], "other", true),
+            run(1, "adrs", &[], "other", true),
             // It could not do its work, and said why: an error, not a plain no.
             json!({"at": now + 2, "command": "mode", "with": ["<mode>"], "caller": "agent", "ok": false, "error": true}),
             run(3, "hook session", &[], "hook", true),
@@ -5148,7 +4799,7 @@ fn usage_counts_the_runs_by_caller_and_names_the_commands_never_run() {
             + "\n"
     };
     let record: String = [
-        run(9 * day, "refs", &[], "terminal", true),
+        run(9 * day, "adrs", &[], "terminal", true),
         run(3 * day, "sync", &["<repos>"], "agent", true),
         run(2 * day, "sync", &["--rebase", "<repos>"], "terminal", true),
         // A failure that was an error is counted as one; the held turn below is a plain no.
@@ -5175,8 +4826,8 @@ fn usage_counts_the_runs_by_caller_and_names_the_commands_never_run() {
 command       agent  terminal  hook  timer  other  failed       last           with
 sync          1      2         -     -      -      1 (1 error)  2 hours ago    --rebase 1, <repos> 2
 hook verify   -      -         2     -      -      1            5 minutes ago
+adrs          -      1         -     -      -      -            9 days ago
 feature pr    -      -         -     -      1      -            1 minute ago   --help 1
-refs          -      1         -     -      -      -            9 days ago
 schedule run  -      -         -     1      -      -            1 hour ago
 status        1      -         -     -      -      -            2 minutes ago"
     );
@@ -5187,13 +4838,13 @@ status        1      -         -     -      -      -            2 minutes ago"
         .split(", ")
         .collect();
     // Listed: the top-level help, and every command a person or an agent could have run.
-    for command in ["help", "find", "snapshot", "snapshot list", "feature start"] {
+    for command in ["help", "map", "snapshot", "snapshot list", "feature start"] {
         assert!(never.contains(&command), "{command} is missing: {never:?}");
     }
     // Left out: what was run, what does nothing by itself, and what only a hook runs.
     for command in [
         "sync",
-        "refs",
+        "adrs",
         "feature pr",
         "feature",
         "hook session",
@@ -5222,8 +4873,8 @@ status        1      -         -     -      -      -            2 minutes ago"
         "{output}"
     );
     assert!(
-        output.contains(", refs, "),
-        "refs was last run nine days ago: {output}"
+        output.contains(", adrs, "),
+        "adrs was last run nine days ago: {output}"
     );
 
     fs::write(

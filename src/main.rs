@@ -21,20 +21,16 @@ mod map;
 mod mode;
 mod next;
 mod quiet;
-mod refs;
 mod schedule;
-mod seams;
 mod snapshot;
 mod status;
 mod suggest;
-mod symbols;
 mod sync;
 mod testing;
 mod text;
 mod timings;
 mod unit;
 mod usage;
-mod uses;
 
 use std::any::Any;
 use std::panic;
@@ -56,14 +52,9 @@ When to reach for what:
   monolit check             after changing code: each changed repo's own format, lint and type checks
   monolit test              after changing code: the tests of the repos the change reaches, and of
                             those that depend on them; `--quiet` prints only what failed
-  monolit find <name>       where a definition is, in any repo, without searching the source;
-                            also the decision records whose title contains it
   monolit adrs [repo]       the architecture decision records, with date and status, newest first
-  monolit refs <name>       before changing or removing a definition: every use of the name
   monolit deps              which repo takes which package from which other repo
   monolit deps --suggest    dependency clean-ups; present them as suggestions, do not act unasked
-  monolit deps --seams      before changing what one repo offers another: the definitions the
-                            others import, implement or extend, and where; name a repo for its own
   monolit feature status    before continuing a feature; read its brief, features/<branch>.md, first
 
 Each repo's stack, commands and connections are in .claude/rules/monolit-<repo>.md, which
@@ -147,22 +138,12 @@ enum Command {
         #[command(subcommand)]
         command: HookCommand,
     },
-    /// Regenerate the code map from the commits in monolit.lock
+    /// Regenerate the map from the commits in monolit.lock
     Map,
-    /// Find definitions by name, and decision records by title, across every repo
-    Find {
-        /// Case-insensitive substring of the definition's name or the decision's title
-        query: String,
-    },
     /// List the architecture decision records of every repo, or of those named, newest first
     Adrs {
         /// Only these repos
         repos: Vec<String>,
-    },
-    /// Find every use of a name across every repo, including uncommitted work
-    Refs {
-        /// The name, matched as a whole word and case-sensitively
-        name: String,
     },
     /// Work on one change across several repos, as a branch of the same name in each
     Feature {
@@ -172,18 +153,8 @@ enum Command {
     /// Show which repos depend on which, and how far each git pin has fallen behind
     Deps {
         /// List ways the dependencies could be tidied instead: stale pins, mixed versions, cycles
-        #[arg(long, conflicts_with = "seams")]
-        suggest: bool,
-        /// List what crosses each boundary instead: the definitions of one repo that
-        /// another imports, implements or extends
         #[arg(long)]
-        seams: bool,
-        /// With --seams: print every seam in full, as JSON
-        #[arg(long, requires = "seams")]
-        json: bool,
-        /// With --seams: only the boundaries these repos are on
-        #[arg(requires = "seams")]
-        repos: Vec<String>,
+        suggest: bool,
     },
     /// Make Rust consumers build against the sibling clones of what they depend on
     Link,
@@ -390,7 +361,7 @@ enum FeatureCommand {
     Finish { name: String },
 }
 
-/// What `print!` panics with once its reader has gone, as in `monolit find x | head -1`.
+/// What `print!` panics with once its reader has gone, as in `monolit adrs | head -1`.
 fn reader_left(panic: &(dyn Any + Send)) -> bool {
     panic.downcast_ref::<String>().is_some_and(|message| {
         message.starts_with("failed printing to stdout") && message.contains("os error 32")
@@ -599,18 +570,10 @@ fn run(command: Command) -> Result<ExitCode> {
         }
         Command::Guard => {}
         Command::Map => map::map(&Workspace::discover()?)?,
-        Command::Find { query } => map::find(&Workspace::discover()?, &query)?,
         Command::Adrs { repos } => map::adrs(&Workspace::discover()?, &repos)?,
-        Command::Refs { name } => refs::refs(&Workspace::discover()?, &name)?,
         Command::Feature { command } => run_feature(&Workspace::discover()?, command)?,
-        Command::Deps { suggest: true, .. } => suggest::suggest(&Workspace::discover()?)?,
-        Command::Deps {
-            seams: true,
-            json,
-            repos,
-            ..
-        } => seams::seams(&Workspace::discover()?, &repos, json)?,
-        Command::Deps { .. } => links::deps(&Workspace::discover()?)?,
+        Command::Deps { suggest: true } => suggest::suggest(&Workspace::discover()?)?,
+        Command::Deps { suggest: false } => links::deps(&Workspace::discover()?)?,
         Command::Link => links::link(&Workspace::discover()?)?,
         Command::Unlink => links::unlink(&Workspace::discover()?)?,
         Command::Test {

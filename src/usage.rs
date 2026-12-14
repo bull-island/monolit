@@ -67,7 +67,7 @@ pub fn typed(mut definition: &clap::Command, mut matches: &ArgMatches) -> Typed 
         })
         .filter_map(|argument| match argument.get_long() {
             Some(long) => Some(format!("--{long}")),
-            // `sync <repos>` is not the same use as `sync`; `find <query>` is just `find`.
+            // `sync <repos>` is not the same use as `sync`; `add <url>` is just `add`.
             None if !argument.is_required_set() => Some(format!("<{}>", argument.get_id())),
             None => None,
         })

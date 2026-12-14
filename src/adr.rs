@@ -1,5 +1,5 @@
 //! Architecture decision records: found in the folders where repos usually keep them, and read only
-//! far enough for a date, a title and a status. They are listed beside the code map, so an agent
+//! far enough for a date, a title and a status. They are listed beside the map, so an agent
 //! sees which decisions exist without opening folders.
 
 use std::collections::BTreeMap;
@@ -204,7 +204,7 @@ fn status(lines: &[&str]) -> Option<String> {
         .map(|(_, status)| status.to_string())
 }
 
-/// One line per ADR: `path: decision (date, status): title`, as `find` and `adrs` print it.
+/// One line per ADR: `path: decision (date, status): title`, as `adrs` prints it.
 pub fn describe(repo: &str, adr: &Adr) -> String {
     format!(
         "{repo}/{}: decision ({}, {}): {}",

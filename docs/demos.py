@@ -104,15 +104,6 @@ SCENES = {
             cmd("monolit deps"),
         ]
     ),
-    "map": Scene(
-        [
-            note("where is it defined, who uses it, and what crosses the boundary?"),
-            cmd("monolit find validate"),
-            cmd("monolit refs validate_name"),
-            cmd("monolit deps --seams"),
-        ],
-        prep=[SETUP],
-    ),
     "test": Scene(
         [
             note("rename a function in the library"),

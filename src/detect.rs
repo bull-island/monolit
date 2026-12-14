@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::git::Tree;
 use crate::manifest::RepoSpec;
-use crate::symbols;
 
 const DOC_FILES: [&str; 5] = [
     "README.md",
@@ -277,8 +276,23 @@ fn language<'a>(path: &str, infrastructure: &'a str) -> Option<&'a str> {
     } else if !infrastructure.is_empty() && is_manifest(path) {
         Some(infrastructure)
     } else {
-        symbols::language(path)
+        source_language(path)
     }
+}
+
+/// The language a source file is written in, by its extension.
+fn source_language(path: &str) -> Option<&'static str> {
+    if path.ends_with(".min.js") {
+        return None;
+    }
+    Some(match path.rsplit_once('.')?.1 {
+        "rs" => "Rust",
+        "py" | "pyi" => "Python",
+        "ts" | "mts" | "cts" | "tsx" => "TypeScript",
+        "js" | "mjs" | "cjs" | "jsx" => "JavaScript",
+        "c" | "h" | "cc" | "cpp" | "cxx" | "hh" | "hpp" | "hxx" => "C/C++",
+        _ => return None,
+    })
 }
 
 fn is_manifest(path: &str) -> bool {
@@ -312,7 +326,7 @@ fn stack<'a>(from_build_files: &[&'static str], paths: impl Iterator<Item = &'a 
     // code repo, and deployment files beside a service do not make it an
     // infrastructure repo: each is named only if it outnumbers the source.
     let count = |wanted: &dyn Fn(&str) -> bool| paths.iter().filter(|path| wanted(path)).count();
-    let source = count(&|path| symbols::language(path).is_some());
+    let source = count(&|path| source_language(path).is_some());
     let mut parts = Vec::new();
     if !infrastructure.is_empty() && count(&is_manifest) > source {
         parts.push(infrastructure);

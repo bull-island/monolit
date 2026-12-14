@@ -543,13 +543,6 @@ impl Packages {
     pub fn provides(&self, ecosystem: Ecosystem, name: &str) -> bool {
         self.provides.contains_key(&(ecosystem, name.to_string()))
     }
-
-    pub fn directories(&self, ecosystem: Ecosystem) -> impl Iterator<Item = &str> {
-        self.provides
-            .iter()
-            .filter(move |((of, _), _)| *of == ecosystem)
-            .map(|(_, dir)| dir.as_str())
-    }
 }
 
 /// What every repo publishes and requires, as of the commits in the lock.

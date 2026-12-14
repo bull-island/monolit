@@ -17,7 +17,7 @@ and `monolit --help` ends with when to reach for which command.
 [Testing](#testing-only-what-a-change-can-reach) ·
 [Checks and timings](#checks-and-how-long-things-take) ·
 [Features](#features-one-change-across-several-repos) ·
-[The code map](#the-code-map) ·
+[The map](#the-map) ·
 [Which commands get used](#which-commands-get-used) ·
 [Developing](#developing) ·
 [Roadmap](#roadmap)
@@ -63,12 +63,9 @@ ripgrep-based tools (Claude Code's Grep included) still search them.
 | `guard` | The guarded words (by default `monolit`) in the lines a repo would gain. Fails if there are any. |
 | `schedule install [--every MIN]` / `status` / `remove` | Snapshot and sync on a timer in the background (macOS). |
 | `hook install [--test] [--check] [--guard]` / `remove` | Snapshot and sync when a Claude Code session starts; with `--test`, `--check` or `--guard`, run that after every turn. |
-| `map` | Regenerate the code map from the lock. |
-| `find <name>` | File, line and signature of matching definitions, and the decision records whose title matches, across all repos, including local branches and uncommitted work. |
+| `map` | Regenerate the map from the lock. |
 | `adrs [repo...]` | Every architecture decision record, or those of the named repos, with date and status, newest first. |
-| `refs <name>` | Every use of a name across all repos, counted per repo. Whole-word text search of the working trees. |
 | `deps [--suggest]` | Which repos depend on which, and how far each git pin is behind. `--suggest` lists what could be tidied. |
-| `deps --seams [--json] [repo...]` | What crosses each boundary: the definitions of one repo that another imports, implements or extends, and where. |
 | `test [--dry-run] [--force] [--quiet] [repo...]` | Test the repos a local change can reach, skipping what already passed. |
 | `check [--dry-run] [--force] [--quiet] [repo...]` | Run each changed repo's own format, lint and type-check command, skipping what already passed. |
 | `hold <repo>...` / `release <repo>...` | Keep the checks off a repo while its files are being changed, and let them run again. |
@@ -210,7 +207,6 @@ unused; a hint in the output of the command it just ran gets read. So:
 | `sync`, a branch that is behind | `sync --rebase` |
 | `sync`, a repo that failed | `sync <repo>` |
 | `status` | `status --verbose`, `snapshot`, `guard`, `unit start`, `check --explain`, as each applies |
-| `find`, nothing found | `refs <name>` |
 | `test`, a consumer of an artifact | `artifact update` |
 | `check`, no check configured | `check --explain <repo>` |
 | `check --explain` | `check --accept` or `check --confirm` |
@@ -437,40 +433,6 @@ repos, repos that depend on each other in a circle, and outside packages
 required a breaking version apart. The generated instructions tell Claude to
 present these as suggestions and not to act on them unasked.
 
-`monolit deps --seams` lists what crosses each of those boundaries: the public
-definitions of the producer's package that the consumer's code imports or
-names, where each is defined, where it is used, and which of the consumer's
-types implement or extend it. That is the part of a package a change can break
-another repo with.
-
-```
-$ monolit deps --seams backend
-backend uses 2 of the 5 public definitions of `shared-lib`
-name           kind    defined in                     used in
-Item           struct  shared-lib/src/model.rs:7      backend/src/routes.rs:1
-validate_name  fn      shared-lib/src/validate.rs:20  backend/src/routes.rs:1
-```
-
-- Name repos to see only the boundaries they are on. `--json` prints every
-  seam in full.
-- An `implemented by` column appears where a consumer has an `impl Trait for`,
-  a Python subclass, or a class that `extends` or `implements`.
-- It reads the symbol index, for Rust, Python, TypeScript and JavaScript, and
-  like `find` it counts work that is not committed yet.
-- Run from inside a linked worktree of a repo, it reads that repo from the
-  worktree and says so in its first line. Other repos are read from their
-  clones. Run from anywhere else, it names the repos on the boundaries shown
-  that have worktrees. With `--json`, these notes go to stderr.
-- Names are matched as names; nothing is type-checked. What is reached only
-  through a glob import, under another name after a re-export, or as a method
-  on a value is not seen. A name the package defines in several places is
-  listed at each, unless the import's path says which is meant.
-
-Whether this is the right thing to show an agent is not established.
-`bench/score_seams.py` checks it against a workspace's own history: when past
-work changed both sides of a dependency, were the consumer files that changed
-the ones the seams name? It reads `git log` only and spends no tokens.
-
 Files copied between repos, such as a generated API spec, are declared:
 
 ```toml
@@ -673,9 +635,9 @@ monolit feature finish orders-v2     # after merging
 - A rebased branch needs `--force` (`--force-with-lease`).
 - Pull requests go through the GitHub CLI (`gh`) with your own login.
 
-## The code map
+## The map
 
-Every sync writes three layers, so an agent pays only for what it needs:
+Every sync writes two layers, so an agent pays only for what it needs:
 
 1. **Index** in the top-level `CLAUDE.md`: one row per repo saying what it is,
    how the repos connect, a line per repo that keeps architecture decision
@@ -686,28 +648,10 @@ Every sync writes three layers, so an agent pays only for what it needs:
    Text outside the generated block is left alone.
 2. **Repo maps** in `.claude/rules/monolit-<repo>.md`, loaded only when the
    agent works in that repo: its stack, commands and connections.
-3. **Symbol index** in `.monolit/cache/`, queried with `monolit find` and
-   `monolit deps --seams`: each file's definitions, what it imports and what
-   its types are built on.
 
-It is built by parsing (tree-sitter: Rust, Python, TypeScript, JavaScript, C,
-C++) from the locked commits, so it costs no model tokens and is the same for
-everyone on the same lock. `find` also parses, at query time, every file that
-differs from the locked commit in a working tree: commits on a local branch,
-uncommitted edits and new files. Deleted files drop out. After a
-`sync --no-map` the index is of an older commit, and the files changed since
-are parsed the same way. An index written by another version of monolit is not
-answered from: `find` and `deps --seams` say to run `monolit map`, which a sync
-does anyway.
-
-The repo maps can also list each repo's source files and public definitions.
-That is off by default: in the benchmark the listings cost more context than
-they saved in searching. To turn it on:
-
-```toml
-[map]
-layout = true
-```
+It is read from the files at the locked commits, so it costs no model tokens
+and is the same for everyone on the same lock. It does not index the source:
+where a name is defined or used is a search, which an agent already has.
 
 What is detected, from the files at each repo's root:
 
@@ -766,14 +710,12 @@ They are shown in three places:
   so when it is not `docs/adr/`:
   `` `orders/`: 2 ADRs in `docs/adr/` (newest 2026-11-03) ``;
 - that repo's rule file gets the same as a "Decisions" fact;
-- `monolit find <word>` lists the records whose title contains the word, after
-  the definitions, as `path: decision (date, status): title`, and
-  `monolit adrs [repo...]` lists them all in that form, newest first.
+- `monolit adrs [repo...]` lists them all, newest first, as
+  `path: decision (date, status): title`.
 
-`adrs` is a command of its own, like `find` and `refs`, rather than a flag: it
-answers a different question from any existing command, and takes repos the
-way `deps --seams` does. Like `find`, it sees records added or changed on a
-local branch or in the working tree.
+`adrs` sees records added or changed on a local branch or in the working tree.
+A list written by another version of monolit is not answered from: `adrs` says
+to run `monolit map`, which a sync does anyway.
 
 A map never names a person. The authors in a repo's history stay there: what a
 map writes is what `sync --commit` commits to the top-level repo.
@@ -782,7 +724,7 @@ map writes is what `sync --commit` commits to the top-level repo.
 
 Every run of monolit inside a workspace adds a line to `.monolit/usage.jsonl`:
 the command, the names of the options it was given, who ran it and whether it
-succeeded. No value is kept: not a repo's name, a search term or a path. The
+succeeded. No value is kept: not a repo's name, a branch's or a path. The
 file stays on this machine. `monolit usage` reads it back, most used first:
 
 ```
@@ -790,8 +732,8 @@ file stays on this machine. `monolit usage` reads it back, most used first:
 command       agent  terminal  hook  timer  other  failed       last           with
 sync          1      2         -     -      -      1 (1 error)  2 hours ago    --rebase 1, <repos> 2
 hook verify   -      -         2     -      -      1            5 minutes ago
+adrs          -      1         -     -      -      -            9 days ago
 feature pr    -      -         -     -      1      -            1 minute ago   --help 1
-refs          -      1         -     -      -      -            9 days ago
 
 never run in that time: help, init, add, next, guard, snapshot, ...
 ```
@@ -813,6 +755,8 @@ never run in that time: help, init, add, next, guard, snapshot, ...
 
 The last line is the one to act on: a command no agent and no person has run
 in weeks is a candidate for removal. `--days N` counts only the last N days.
+`find`, `refs` and `deps --seams` went that way; [`OPINIONS.md`](../OPINIONS.md)
+has the numbers.
 
 ## Developing
 
@@ -829,10 +773,6 @@ Tests run the real binary against four small fixture repos, and against
 `bench/run.py` measures what the map saves by putting the same questions to
 headless Claude Code in a plain and a mapped copy of a workspace. Every run
 spends tokens on your account; see the script's header for usage.
-
-`bench/score_seams.py <workspace>` scores `deps --seams` against the git
-history of the workspace's repos. It spends nothing; its `--show` prints commit
-subjects and file names, so mind where the output of a private workspace goes.
 
 The GIFs in the README are recordings, not drawings: `docs/demos.py` builds a
 workspace from the fixtures, runs each command shown with

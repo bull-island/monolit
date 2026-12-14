@@ -13,6 +13,10 @@ Revised 2026-12-03, after a working day on the real workspace: the plumbing
 earned its place and the guidance did not. See "What the first working day
 showed" below. What was built in answer to that day is itself untried.
 
+Revised 2026-12-14, after a week of it there: what runs by itself is used, and
+what an agent has to think of is not. The symbol index and its three commands
+were removed on that evidence. See "What a week of use showed" below.
+
 ## Why it was reasonable to build
 
 - The problem is real: about ten separate repos, features that span them
@@ -38,7 +42,7 @@ showed" below. What was built in answer to that day is itself untried.
   commands (below).
 - **It grew fast.** Most commands were added in one day. Several were built
   on a guess, not on an observed need:
-  - `refs` overlaps with a plain search.
+  - `refs` overlaps with a plain search. (Removed 2026-12-14.)
   - `deps --suggest` was mostly noise on public repos until it was cut down to
     breaking-version differences; it may still be noise on real ones.
   - `schedule`, the session-start hook and the after-turn hook are three ways
@@ -62,7 +66,7 @@ total. Change relative to a plain folder of clones:
 
 Every answer was correct in every condition. The lean map is the index and
 connections without the per-repo file listings; the full map adds them
-(`[map] layout = true` in `monolit.toml`).
+(`[map] layout = true` in `monolit.toml`, an option removed on 2026-12-14).
 
 What this supports:
 
@@ -143,6 +147,70 @@ If the same day were repeated and `check`, `test` and `find` were still not
 used, the honest step is to remove them from the block entirely and judge
 again whether they stay in the tool.
 
+## What a week of use showed
+
+2026-12-07 to 2026-12-14: the same workspace, by then fifteen repos, with the
+hooks and the timer installed. Read back from `monolit usage`, `monolit
+timings`, the sync log and the sessions' transcripts. One workspace and one
+user, and nothing typed at a terminal is in the record: counts, not a
+comparison.
+
+**What runs by itself is the tool.** Of 1,816 runs, 1,346 were hooks and 237
+the timer: 87%. The after-turn check ran 651 times and held a turn 12 times.
+The leak guard ran 651 times and caught one leak.
+
+**What the agent chose to run** was mostly the checks and what goes with
+them: `check` 57 times, 23 of them failing; `hold` and `release` 19 times
+each. `unit start` and `unit done` ran 16 times each, none after the third
+day. `test` ran 28 times, 26 of them in the first two days.
+
+**The index was not used.** `find` ran 5 times and `refs` never. In twelve
+days of transcripts the agent searched by hand 6,360 times, 848 of them from
+the workspace's top folder, and ran `find` or `refs` 9 times. `deps --seams` ran 11
+times, ten on the day a session was changing it; `adrs` ran 7 times, all on
+the day it arrived. A command run only while it is being built has not been
+used.
+
+On that, the owner had the symbol index removed on 2026-12-14, with `find`,
+`refs`, `deps --seams`, the file listings and the parser under them: 3,300 of
+the tool's 15,500 lines, and the 16 crates the parser brought in. The map keeps the parts that
+load by themselves: the block and the rule files.
+
+**Never run in the last seven days:** every `feature`, `link`, `snapshot` and
+`artifact` command, and `timings`. These are not all alike. Snapshots were
+taken by the hooks and the timer all week and nobody needed one back, which is
+what insurance looks like and is evidence neither way. `feature` and `link` do
+nothing unless called, and were not called. They are still in the tool;
+whether they stay is not decided.
+
+**The automatic merge of the default branch mostly waits.** Of 221 automatic
+syncs, 201 were held: 115 by a listening port, 86 by an agent at work. 2
+merges went through and 8 were refused for a conflict. So far it reports drift
+more than it removes it.
+
+**The block grew back.** 4,383 bytes for fifteen repos. The test that caps it
+at 1,700 runs on four. Its table and connections grow with the repos, and a
+line per repo with decision records was added in the week.
+
+What this supports:
+
+- The second lesson of the first day, now with numbers: a command an agent
+  must remember to call will not be called, and what is protective has to run
+  from a hook or the timer.
+- Navigation was a guess that did not hold. Given a search tool and an index,
+  the agent searched.
+- A week's usage record is enough to decide a removal, and it costs nothing
+  to keep.
+
+What it does not show:
+
+- That the hand searches would have been slower or dearer with the index. It
+  shows only that the agent did not reach for it.
+- That tests are run often enough. The after-turn test hook is not installed
+  there, and the agent's own `test` runs fell from 21 on the first day to none
+  in the last three.
+- Anything about a second user or a second workspace.
+
 ## What already exists
 
 - Syncing and running commands across repos: `mani`, `meta`, Google's `repo`,
@@ -167,6 +235,10 @@ like the rest. Snapshots and units answer problems that were observed, which
 is a better start than a guess, but they have not been seen to work there.
 
 Judge each by whether it is used in the next week on the real workspace.
+
+After that week: the hooks, the timer, `check`, `hold` and `release` earned
+their place. `find` and `refs` did not and are gone. `feature`, `link` and
+units after their first days are where `find` was a week ago.
 
 ## For the next agent
 

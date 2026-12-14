@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 520" role="img" aria-labelledby="t d">
   <title id="t">What a monolit workspace is</title>
-  <desc id="d">On the left, four ordinary git clones that monolit never writes into. monolit sync reads them and keeps five things beside them at the top level: monolit.toml, which repos belong; monolit.lock, the commit each was synced at; and a code map in three layers: an index in CLAUDE.md that is always in an agent's context, a map per repo in .claude/rules that loads when work starts there, and a symbol index in .monolit that is asked on demand.</desc>
+  <desc id="d">On the left, four ordinary git clones that monolit never writes into. monolit sync reads them and keeps five things beside them at the top level: monolit.toml, which repos belong; monolit.lock, the commit each was synced at; a map in two layers: an index in CLAUDE.md that is always in an agent's context, and a map per repo in .claude/rules that loads when work starts there; and .monolit, its own state: snapshots, check results and the usage record, which stay out of git.</desc>
   <defs>
     <linearGradient id="flow" gradientUnits="userSpaceOnUse" x1="440" y1="0" x2="640" y2="0">
       <stop offset="0" stop-color="#5eead4"/>
@@ -86,7 +86,7 @@
     <text class="sans what" x="822" y="214">the commit each was synced at</text>
   </g>
 
-  <text class="sans" x="640" y="266" fill="#8b93b8" font-size="13" font-weight="600" letter-spacing="0.08em">THE CODE MAP, IN THREE LAYERS</text>
+  <text class="sans" x="640" y="266" fill="#8b93b8" font-size="13" font-weight="600" letter-spacing="0.08em">THE MAP, IN TWO LAYERS</text>
 
   <g>
     <rect class="tile" x="640" y="280" width="504" height="62" rx="10"/>
@@ -101,10 +101,11 @@
     <text class="sans what" x="822" y="378">each repo's stack, commands, connections</text>
     <text class="sans when" x="660" y="401" fill="#a5b4fc">LOADED WHEN WORK STARTS IN THAT REPO</text>
 
-    <rect class="tile" x="640" y="424" width="504" height="62" rx="10"/>
-    <rect x="640" y="424" width="5" height="62" rx="2.5" fill="#f0abfc"/>
-    <text class="mono file" x="660" y="450">.monolit/</text>
-    <text class="sans what" x="822" y="450">every definition, import and base type</text>
-    <text class="sans when" x="660" y="473" fill="#f0abfc">ASKED ON DEMAND: find · deps --seams</text>
+  </g>
+
+  <g>
+    <rect class="tile" x="640" y="434" width="504" height="52" rx="10"/>
+    <text class="mono file" x="660" y="466">.monolit/</text>
+    <text class="sans what" x="822" y="466">snapshots, check results, usage: not in git</text>
   </g>
 </svg>

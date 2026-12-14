@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure what monolit's code map saves.
+"""Measure what monolit's map saves.
 
 Puts the same read-only questions to headless Claude Code in several copies of
 a workspace (a plain directory of clones, and one or more set up with monolit)
@@ -36,8 +36,7 @@ ALLOWED_TOOLS = [
     "Read",
     "Grep",
     "Glob",
-    "Bash(monolit find:*)",
-    "Bash(monolit refs:*)",
+    "Bash(monolit adrs:*)",
     "Bash(monolit deps:*)",
     "Bash(monolit status:*)",
     "Bash(ls:*)",

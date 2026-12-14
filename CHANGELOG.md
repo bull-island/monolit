@@ -31,8 +31,7 @@ follow its changelog" and do the rest.
    monolit map
    ```
 
-   It fetches nothing and moves no checkout, and it parses only what has
-   changed.
+   It fetches nothing and moves no checkout.
 
 4. Follow the entries the pull brought in, oldest first:
 
@@ -52,6 +51,51 @@ A session doing this keeps to three rules:
   repo goes into it: not into this file, a commit message or an issue. Nothing
   is reported through it either: what a session finds stays in the session, or
   goes where the owner says.
+
+## 2026-12-14, evening
+
+### Removed
+
+- **`monolit find`, `monolit refs` and `monolit deps --seams` are gone**, with
+  the symbol index they read and the parser that built it. A week of use on a
+  real workspace showed agents searching by hand and not reaching for them;
+  [`OPINIONS.md`](OPINIONS.md) has the numbers. `deps` and `deps --suggest`
+  stay, and so does `adrs`.
+- **`[map] layout` is gone**, and with it the listing of a repo's files and
+  definitions in its rule file. There is no `[map]` table any more.
+- **`bench/score_seams.py` is gone**: it scored `deps --seams`.
+
+### Changed
+
+- **`monolit map` reads no source code.** It still writes the block in
+  `CLAUDE.md` and a rule file per repo, from each repo's build files, README
+  and decision records. Its last line is now `map: 4 repos`, without the
+  counts of files parsed.
+- **Rule files and the block no longer mention `monolit find`.** A rule file
+  loses two lines; the block's line above the decision records is shorter.
+- **A repo's stack is still named from its files' extensions.** That table
+  moved into the detection; nothing about the stack column should change.
+
+### After updating
+
+- Take the `[map]` table out of `monolit.toml` if it is there, with anything
+  in it. The table is no longer known, and monolit stops on it.
+- Step 3, `monolit map`, writes every rule file and the block again. It also
+  replaces each `.monolit/cache/<repo>.json` with the short list of decision
+  records; nothing else needs deleting.
+- `adrs` works straight after the install, before the map is rebuilt.
+- Look for the three commands in what the workspace itself keeps, outside the
+  repos: a hand-written part of `CLAUDE.md`, notes, scripts, skills, and
+  permission rules such as `Bash(monolit find:*)` in `.claude/settings.json`.
+  They now fail with "unrecognized subcommand". A plain search does what
+  `find` and `refs` did:
+
+  ```sh
+  grep -rn "monolit find\|monolit refs\|deps --seams" CLAUDE.md .claude 2>/dev/null
+  ```
+
+- `monolit usage` keeps the rows of `find` and `refs` runs it recorded. They
+  are history, and they age out with `--days`.
 
 ## 2026-12-14, later
 
