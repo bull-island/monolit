@@ -74,6 +74,22 @@ A session doing this keeps to three rules:
   until the owner allows it, nothing appears. Tell the owner so.
 - A notification does not open the page when clicked: `monolit page --open`
   does.
+- An older monolit refuses a `monolit.toml` that has `[page]` in it, so
+  update every machine that shares a workspace before writing one there.
+
+### Fixed, after a review of the slices and the page
+
+- `slice new` and `mode` read the manifest back before replacing it. A
+  `[workspace]` header with a comment after it was not found, a second one
+  was written, and no command could read the file. One laid out in a way the
+  edit cannot follow is now left as it was, with a message saying so.
+- `slice new` edits the manifest before it makes the folder, and refuses a
+  `--branch` that could not be a branch name.
+- `sync <repo>` no longer resets what the last sync of every repo recorded,
+  so a machine that was offline stays one line in `next` until a whole sync
+  goes through.
+- `next` puts what stays wrong until someone acts above the rest, so the cap
+  of eight lines never cuts it.
 
 ## 2026-12-21, later still: a page for the person
 

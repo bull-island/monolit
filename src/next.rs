@@ -299,7 +299,10 @@ fn capped(mut lines: Vec<String>) -> Vec<String> {
 }
 
 pub fn next(ws: &Workspace) -> Result<()> {
-    let lines = items(ws)?.into_iter().map(|item| item.text).collect();
+    let mut items = items(ws)?;
+    // What stays wrong until someone acts is not what the cap cuts.
+    items.sort_by_key(|item| std::cmp::Reverse(item.level));
+    let lines = items.into_iter().map(|item| item.text).collect();
     for line in capped(lines) {
         println!("{line}");
     }

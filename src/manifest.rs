@@ -358,6 +358,9 @@ impl Workspace {
         }
         for (name, slice) in &manifest.slices {
             validate_name("slice", name)?;
+            if let Some(branch) = &slice.branch {
+                validate_branch(branch)?;
+            }
             if let Some(repo) = slice
                 .repos
                 .iter()
@@ -475,18 +478,21 @@ pub fn set_repo_key(root: &Path, repo: &str, key: &str, value: &str) -> Result<(
 }
 
 pub fn set_mode(root: &Path, mode: Mode) -> Result<()> {
-    set_workspace_key(root, "mode", mode.name())
+    let text = read_manifest(root)?;
+    write_checked(root, with_workspace_key(&text, "mode", mode.name()))
 }
 
-pub fn set_active_slice(root: &Path, name: &str) -> Result<()> {
-    set_workspace_key(root, "slice", name)
-}
-
-/// Appended as text, like a repo, so the rest of the file stays as its owner wrote it.
-pub fn append_slice(root: &Path, name: &str, repos: &[String], branch: Option<&str>) -> Result<()> {
-    let path = root.join(MANIFEST);
-    let mut text =
-        fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
+/// Adds `[slices.<name>]`, and makes it the active slice when asked, in one write: a manifest
+/// with the slice half added would name a folder that is not there yet.
+pub fn add_slice(
+    root: &Path,
+    name: &str,
+    repos: &[String],
+    branch: Option<&str>,
+    activate: bool,
+) -> Result<()> {
+    // Appended as text, like a repo, so the rest of the file stays as its owner wrote it.
+    let mut text = read_manifest(root)?;
     if !text.ends_with('\n') {
         text.push('\n');
     }
@@ -499,18 +505,46 @@ pub fn append_slice(root: &Path, name: &str, repos: &[String], branch: Option<&s
     if let Some(branch) = branch {
         text.push_str(&format!("branch = {}\n", toml_string(branch)));
     }
+    if activate {
+        text = with_workspace_key(&text, "slice", name);
+    }
+    write_checked(root, text)
+}
+
+fn read_manifest(root: &Path) -> Result<String> {
+    let path = root.join(MANIFEST);
+    fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))
+}
+
+/// A manifest edited as text is read back before it replaces the one on disk. The edits go by
+/// the file's lines, and a layout they do not expect (a key in quotes, a table written inline)
+/// would otherwise leave a file that no command can read.
+fn write_checked(root: &Path, text: String) -> Result<()> {
+    let path = root.join(MANIFEST);
+    if let Err(error) = toml::from_str::<Manifest>(&text) {
+        bail!(
+            "{MANIFEST} is laid out in a way monolit cannot edit, so it is left as it was; make \
+             the change by hand ({})",
+            error.message()
+        );
+    }
     fs::write(&path, text).with_context(|| format!("cannot write {}", path.display()))
 }
 
-/// Write a key of `[workspace]` into the manifest as text: over the line that sets it now, else
-/// into the section, else in a new one at the end.
-fn set_workspace_key(root: &Path, key: &str, value: &str) -> Result<()> {
-    let path = root.join(MANIFEST);
-    let text =
-        fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
+/// A line of the manifest without its comment, for telling what it is. No table header or key
+/// that monolit looks for holds a `#`.
+fn code_of(line: &str) -> &str {
+    line.split('#').next().unwrap_or_default().trim()
+}
+
+/// The manifest with a key of `[workspace]` set: over the line that sets it now, else into the
+/// section, else in a new one at the end.
+fn with_workspace_key(text: &str, key: &str, value: &str) -> String {
     let setting = format!("{key} = {}", toml_string(value));
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
-    let header = lines.iter().position(|line| line.trim() == "[workspace]");
+    let header = lines
+        .iter()
+        .position(|line| code_of(line).replace(' ', "") == "[workspace]");
     match header {
         Some(header) => {
             let end = lines[header + 1..]
@@ -529,8 +563,7 @@ fn set_workspace_key(root: &Path, key: &str, value: &str) -> Result<()> {
         }
         None => lines.extend([String::new(), "[workspace]".to_string(), setting]),
     }
-    fs::write(&path, lines.join("\n") + "\n")
-        .with_context(|| format!("cannot write {}", path.display()))
+    lines.join("\n") + "\n"
 }
 
 pub fn enable_intellij(root: &Path) -> Result<()> {
@@ -670,9 +703,49 @@ pub fn validate_name(what: &str, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// A branch named in the manifest is put into the generated block, between backticks, so it must
+/// be something git would take as a branch and nothing that ends the code it sits in.
+pub fn validate_branch(branch: &str) -> Result<()> {
+    let plain = !branch.is_empty()
+        && !branch.starts_with('-')
+        && branch
+            .chars()
+            .all(|c| !c.is_whitespace() && !c.is_control() && !"`~^:?*[\\".contains(c));
+    if !plain {
+        bail!("{branch:?} is not a branch name monolit can record");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_workspace_key_goes_into_the_section_however_its_header_is_written() {
+        let set = |text: &str| with_workspace_key(text, "slice", "checkout");
+        assert_eq!(
+            set("a = 1\n"),
+            "a = 1\n\n[workspace]\nslice = \"checkout\"\n"
+        );
+        assert_eq!(
+            set("[workspace] # how we work\nmode = \"prototype\"\n\n[sync]\n"),
+            "[workspace] # how we work\nslice = \"checkout\"\nmode = \"prototype\"\n\n[sync]\n"
+        );
+        assert_eq!(
+            set("[ workspace ]\nslice = \"old\" # was\nslices_seen = 2\n"),
+            "[ workspace ]\nslice = \"checkout\"\nslices_seen = 2\n"
+        );
+    }
+
+    #[test]
+    fn a_branch_that_would_break_out_of_its_code_span_is_refused() {
+        for branch in ["", "a b", "a`b", "-x", "a\nb", "a:b"] {
+            assert!(validate_branch(branch).is_err(), "{branch:?}");
+        }
+        assert!(validate_branch("checkout/dev").is_ok());
+        assert!(validate_branch("a<b>&c").is_ok());
+    }
 
     #[test]
     fn derives_names_from_common_url_shapes() {

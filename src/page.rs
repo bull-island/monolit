@@ -53,14 +53,18 @@ impl Written {
     }
 }
 
-/// Text from a repo, a branch name or git's own words, made safe to put in the page. A run
-/// between backticks becomes code, as the lines `next` prints mark their commands that way.
-fn html(text: &str) -> String {
-    let escaped = text
-        .replace('&', "&amp;")
+/// Text from a repo, a branch name or git's own words, made safe to put in the page.
+fn plain(text: &str) -> String {
+    text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
-        .replace('"', "&quot;");
+        .replace('"', "&quot;")
+}
+
+/// The same, for a line monolit worded: a run between backticks becomes code, as the lines
+/// `next` prints mark their commands that way.
+fn html(text: &str) -> String {
+    let escaped = plain(text);
     let mut out = String::new();
     for (index, part) in escaped.split('`').enumerate() {
         match index % 2 {
@@ -141,7 +145,7 @@ fn clone_row(
     if let Some(wanted) = slice_branch.filter(|wanted| status.is_some() && *wanted != branch) {
         detail.push_str(&format!(
             "<p class=\"quiet\">The slice's work is on <code>{}</code>.</p>",
-            html(wanted)
+            plain(wanted)
         ));
     }
     if let Some(last) = last {
@@ -156,8 +160,8 @@ fn clone_row(
          <span class=\"label\">{label}</span></td>\
          <th scope=\"row\">{}</th><td class=\"branch\"><code>{}</code></td>\
          <td><p class=\"state\">{}</p>{detail}</td></tr>\n",
-        html(name),
-        html(&branch),
+        plain(name),
+        plain(&branch),
         html(&state)
     )
 }
@@ -185,7 +189,7 @@ fn groups(ws: &Workspace) -> Vec<(String, Option<String>, Vec<&String>)> {
         let on = slice
             .branch
             .as_ref()
-            .map(|branch| format!(" on <code>{}</code>,", html(branch)))
+            .map(|branch| format!(" on <code>{}</code>,", plain(branch)))
             .unwrap_or_default();
         let heading = format!(
             "<h2>{}{tag}</h2><p class=\"quiet\">Its work is{on} written down in \

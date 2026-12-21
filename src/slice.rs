@@ -60,23 +60,28 @@ pub fn new(ws: &Workspace, name: &str, repos: &[String], branch: Option<&str>) -
     for repo in repos {
         ws.require(repo)?;
     }
+    if let Some(branch) = branch {
+        manifest::validate_branch(branch)?;
+    }
+    let active = ws.active_slice().map(|(active, _)| active);
+    // The manifest first: if it cannot be edited, no folder is left behind for a slice that is
+    // not one.
+    manifest::add_slice(&ws.root, name, repos, branch, active.is_none())?;
     let listed: Vec<&str> = repos.iter().map(String::as_str).collect();
     let folder = format!("{SLICES}/{name}");
     let written = scaffold(&ws.root.join(&folder), name, &names(&listed))?;
-    manifest::append_slice(&ws.root, name, repos, branch)?;
     match written.as_slice() {
         [] => println!("added slice {name}; {folder}/ was already there and is left as it is"),
         files => println!("added slice {name}; wrote {} in {folder}/", names(files)),
     }
 
-    match ws.active_slice() {
-        Some((active, _)) => println!(
+    match active {
+        Some(active) => println!(
             "the active slice stays {active}; `slice = {}` under `[workspace]` in {MANIFEST} \
              switches, then `monolit map`",
             manifest::toml_string(name)
         ),
         None => {
-            manifest::set_active_slice(&ws.root, name)?;
             println!("{name} is the active slice: the map points agents at {folder}/CLAUDE.md");
         }
     }

@@ -2264,6 +2264,10 @@ fn a_slice_gets_a_folder_an_entry_and_one_line_in_the_block() {
             "search is already a slice in monolit.toml",
         ),
         (
+            vec!["slice", "new", "billing", "backend", "--branch", "a`b"],
+            "\"a`b\" is not a branch name monolit can record",
+        ),
+        (
             vec!["slice", "new", "billing", "nowhere"],
             "nowhere is not a repo in this workspace",
         ),
@@ -2621,6 +2625,64 @@ fn page_open_hands_the_file_to_the_systems_opener() {
         fs::read_to_string(&opened).unwrap().trim(),
         fixture.ws.join(".monolit/page.html").to_str().unwrap()
     );
+}
+
+#[test]
+fn a_manifest_monolit_cannot_edit_is_left_as_it_was_and_no_slice_is_half_made() {
+    let fixture = Fixture::synced();
+    // A header with a comment is found; the section is not written twice.
+    let manifest = fixture.read("monolit.toml");
+    fs::write(
+        fixture.ws.join("monolit.toml"),
+        manifest + "\n[workspace] # how we work\nmode = \"production\"\n",
+    )
+    .unwrap();
+    monolit(&fixture.ws, &["slice", "new", "checkout", "backend"]);
+    let manifest = fixture.read("monolit.toml");
+    assert!(
+        manifest
+            .contains("[workspace] # how we work\nslice = \"checkout\"\nmode = \"production\"\n"),
+        "{manifest}"
+    );
+    assert_eq!(manifest.matches("[workspace]").count(), 1, "{manifest}");
+
+    // A layout the edit does not expect: the key is in quotes, so setting it would set it twice.
+    let fixture = Fixture::synced();
+    let manifest = fixture.read("monolit.toml")
+        + "\n[slices.old]\nrepos = [\"frontend\"]\n\n[workspace]\n\"mode\" = \"production\"\n";
+    fs::write(fixture.ws.join("monolit.toml"), &manifest).unwrap();
+    let refused = monolit_output(&fixture.ws, &["mode", "prototype"]);
+    assert!(!refused.status.success());
+    assert!(
+        stderr_of(&refused).contains(
+            "monolit.toml is laid out in a way monolit cannot edit, so it is left as it was; \
+             make the change by hand"
+        ),
+        "{}",
+        stderr_of(&refused)
+    );
+    assert_eq!(fixture.read("monolit.toml"), manifest);
+    monolit(&fixture.ws, &["status"]);
+}
+
+#[test]
+fn a_sync_of_one_repo_leaves_what_is_known_of_the_others() {
+    let fixture = Fixture::synced();
+    fs::rename(&fixture.upstream, fixture.upstream.with_extension("gone")).unwrap();
+    monolit_output(&fixture.ws, &["sync"]);
+    fs::rename(fixture.upstream.with_extension("gone"), &fixture.upstream).unwrap();
+
+    // One repo is reachable again and synced by hand: the rest are still as the offline sync
+    // left them, and that is still one line, not a failure for each.
+    monolit(&fixture.ws, &["sync", "backend"]);
+    let next = monolit(&fixture.ws, &["next"]);
+    assert!(
+        next.starts_with("no repo could be fetched at the last sync, ")
+            && next.lines().count() == 1,
+        "{next}"
+    );
+    monolit(&fixture.ws, &["sync"]);
+    assert_eq!(monolit(&fixture.ws, &["next"]), "");
 }
 
 #[test]

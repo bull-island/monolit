@@ -127,9 +127,13 @@ pub fn sync(ws: &Workspace, moves: Moves, only: &[String], held: Option<&str>) -
     let mut all_ok = true;
     let now = snapshot::now();
     let mut record = last(ws);
-    record.at = now;
-    record.held = held.map(str::to_string);
-    record.offline = offline;
+    // A sync of the repos named says nothing of the others: when the workspace was last synced,
+    // what held it and whether it was offline stay as the last sync of all of them left them.
+    if only.is_empty() {
+        record.at = now;
+        record.held = held.map(str::to_string);
+        record.offline = offline;
+    }
     record
         .repos
         .retain(|name, _| ws.manifest.repos.contains_key(name));
