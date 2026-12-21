@@ -4615,6 +4615,41 @@ fn an_automatic_sync_does_not_try_again_a_merge_it_refused_until_something_moves
 }
 
 #[test]
+fn a_merge_git_will_not_begin_is_tried_again_at_every_sync() {
+    let (fixture, backend) = working_on_dev();
+    // An untracked file where the merge would put one: nothing a commit on either side changes.
+    fs::write(backend.join("naïve news.md"), "mine\n").unwrap();
+    fixture.push_upstream("backend", "naïve news.md", "theirs\n");
+    let start = 1_800_000_000;
+    let timer = |hours: u64| monolit_at(&fixture.ws, start + hours * 3_600, &["schedule", "run"]);
+
+    for hours in [0, 1] {
+        let refused = timer(hours);
+        assert!(
+            row(&refused, "backend")
+                .contains("1 new on origin/main, not merged: git refused the merge; "),
+            "{refused}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(backend.join("naïve news.md")).unwrap(),
+        "mine\n"
+    );
+    fs::remove_file(backend.join("naïve news.md")).unwrap();
+    let merged = timer(2);
+    assert!(row(&merged, "backend").ends_with("not pushed"), "{merged}");
+
+    // A conflict names its files as they are, whatever their letters.
+    commit(&backend, "naïve news.md", "ours\n");
+    fixture.push_upstream("backend", "naïve news.md", "theirs again\n");
+    let conflict = timer(3);
+    assert!(
+        row(&conflict, "backend").contains("not merged: conflict in naïve news.md; "),
+        "{conflict}"
+    );
+}
+
+#[test]
 fn a_conflict_is_looked_for_again_only_when_a_branch_has_moved() {
     let (fixture, backend) = working_on_dev();
     commit(&backend, "NEWS.md", "ours\n");

@@ -437,8 +437,11 @@ fn merge_default_branch(dir: &Path, branch: &str, after: &AfterMerge) -> Result<
     let before = git(dir, &["rev-parse", "HEAD"])?;
     let theirs = git(dir, &["rev-parse", &upstream])?;
     let inputs = after.inputs(dir, &before, &theirs)?;
+    // What git refuses before it begins is refused for something in the working tree, an
+    // untracked file in the way, which can go without either branch moving. That is tried again.
     if after.automatic
         && let Some(refusal) = after.refusal()
+        && refusal.kind != Kind::Git
         && refusal.inputs.as_deref() == Some(inputs.as_str())
     {
         usage::did("default branch not merged: refused before, and nothing has moved");
@@ -457,7 +460,7 @@ fn merge_default_branch(dir: &Path, branch: &str, after: &AfterMerge) -> Result<
         log.write_all(&trial.output)?;
         usage::did("default branch not merged: conflict");
         let reason = format!("conflict in {}", listed(trial.conflicted));
-        after.record_refusal(Kind::Conflict, &reason, &inputs, None)?;
+        after.record_refusal(Kind::Conflict, branch, &reason, &inputs, None)?;
         return Ok(Some(format!(
             "{new} new on {upstream}, not merged: {reason}; {}",
             after.log.display()
@@ -478,17 +481,18 @@ fn merge_default_branch(dir: &Path, branch: &str, after: &AfterMerge) -> Result<
         if git_ok(dir, &["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]) {
             git(dir, &["merge", "--abort"])?;
         }
-        let (kind, reason) = if conflicted.is_empty() {
+        let (kind, reason, undone) = if conflicted.is_empty() {
             usage::did("default branch not merged: git refused");
-            (Kind::Git, "git refused the merge".to_string())
+            (Kind::Git, "git refused the merge".to_string(), "")
         } else {
             usage::did("default branch not merged: conflict");
             let files = listed(conflicted.lines().map(str::to_string));
-            (Kind::Conflict, format!("conflict in {files}"))
+            let undone = ", so it was rolled back";
+            (Kind::Conflict, format!("conflict in {files}"), undone)
         };
-        after.record_refusal(kind, &reason, &inputs, None)?;
+        after.record_refusal(kind, branch, &reason, &inputs, None)?;
         return Ok(Some(format!(
-            "{new} new on {upstream}, not merged: {reason}, so it was rolled back; {}",
+            "{new} new on {upstream}, not merged: {reason}{undone}; {}",
             after.log.display()
         )));
     }
@@ -545,6 +549,7 @@ fn merge_default_branch(dir: &Path, branch: &str, after: &AfterMerge) -> Result<
     });
     after.record_refusal(
         Kind::Check,
+        branch,
         &format!("{failed} failed after the merge"),
         &inputs,
         no_install.as_deref(),
@@ -578,6 +583,9 @@ fn trial_merge(dir: &Path, upstream: &str) -> Result<Option<Trial>> {
     let merge = git::run(
         dir,
         &[
+            // Or a name outside ASCII comes back quoted, in octal.
+            "-c",
+            "core.quotePath=false",
             "merge-tree",
             "--write-tree",
             "--name-only",
@@ -722,6 +730,8 @@ pub struct Refusal {
     pub log: PathBuf,
     /// The two commits and the commands the refusal was of.
     inputs: Option<String>,
+    /// The working branch the merge was into.
+    branch: Option<String>,
 }
 
 impl Refusal {
@@ -750,6 +760,7 @@ impl Refusal {
             since: field("since").and_then(|since| since.parse().ok()),
             hint: field("hint"),
             inputs: field("inputs"),
+            branch: field("branch"),
             reason,
             log,
         })
@@ -764,7 +775,7 @@ impl Refusal {
             Kind::Conflict => {
                 format!("`git merge origin/{default}` in {name}/ and settle it by hand, once")
             }
-            Kind::Git => format!("{log} has git's reason"),
+            Kind::Git => format!("{log} has git's reason, and the next sync tries it again"),
             Kind::Check => {
                 let hint = self
                     .hint
@@ -823,11 +834,12 @@ impl AfterMerge<'_> {
         Ok(format!("{ours} {theirs} {commands}"))
     }
 
-    /// `since` stays as first written while one refusal follows another, so that it says how long
-    /// the branch has gone without its default branch.
+    /// `since` stays as first written while one refusal of a branch follows another, so that it
+    /// says how long that branch has gone without its default branch.
     fn record_refusal(
         &self,
         kind: Kind,
+        branch: &str,
         reason: &str,
         inputs: &str,
         hint: Option<&str>,
@@ -837,13 +849,15 @@ impl AfterMerge<'_> {
         }
         let since = self
             .refusal()
+            .filter(|earlier| earlier.branch.as_deref() == Some(branch))
             .and_then(|earlier| earlier.since)
             .unwrap_or_else(snapshot::now);
         let word = Kind::ALL
             .iter()
             .find(|(known, _)| *known == kind)
             .map_or("check", |(_, word)| word);
-        let mut record = format!("{reason}\nkind {word}\nsince {since}\ninputs {inputs}\n");
+        let mut record =
+            format!("{reason}\nkind {word}\nbranch {branch}\nsince {since}\ninputs {inputs}\n");
         if let Some(hint) = hint {
             record.push_str(&format!("hint {hint}\n"));
         }
@@ -918,6 +932,36 @@ fn fast_forward_local_branch(dir: &Path, branch: &str, upstream: &str) {
                 ".",
                 &format!("refs/remotes/{upstream}:{local}"),
             ],
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_recorded_as_one_line_is_still_read_and_is_tried_again() {
+        let log = PathBuf::from(".monolit/logs/merge-check/api.log");
+        let old = Refusal::parse("merging conflicted in a.json\n", log.clone()).unwrap();
+        assert_eq!(old.reason, "merging conflicted in a.json");
+        assert!(old.kind == Kind::Conflict);
+        assert!(old.since.is_none() && old.inputs.is_none() && old.hint.is_none());
+        let old = Refusal::parse("the check failed after the merge\n", log.clone()).unwrap();
+        assert!(old.kind == Kind::Check);
+
+        let record = "the check failed after the merge\nkind check\nbranch dev\nsince 1800000000\n\
+                      inputs aaa bbb ccc\nhint it changed uv.lock, and so on\n";
+        let new = Refusal::parse(record, log).unwrap();
+        assert!(new.kind == Kind::Check);
+        assert_eq!(new.since, Some(1_800_000_000));
+        assert_eq!(new.branch.as_deref(), Some("dev"));
+        assert_eq!(new.inputs.as_deref(), Some("aaa bbb ccc"));
+        assert_eq!(new.hint.as_deref(), Some("it changed uv.lock, and so on"));
+        assert_eq!(
+            new.remedy("api", "main"),
+            "it changed uv.lock, and so on; .monolit/logs/merge-check/api.log has the output, \
+             and `monolit sync api` tries it again"
         );
     }
 }
