@@ -23,7 +23,9 @@ use crate::schedule;
 use crate::snapshot;
 use crate::status::{self, RepoStatus};
 use crate::sync;
+use crate::text::counted;
 use crate::usage;
+use crate::worktree;
 
 pub const PAGE: &str = ".monolit/page.html";
 /// What the page says, for the menu bar item to read: when it was written, the counts, and each
@@ -119,14 +121,71 @@ fn finding(item: &Item, text: &str) -> String {
     )
 }
 
-/// One clone's row: its branch, its state as `status` words it, what the last sync did to it, and
-/// the findings about it.
+/// A clone's worktrees as the last sync found them, each stack from its bottom up: the branch,
+/// what it is measured against and how it stands. A finding about one is among the clone's.
+fn worktree_lines(worktrees: &[worktree::Checked], unmeasured: usize) -> String {
+    // On no branch there is nothing to measure it against, and it is said, not left out.
+    let unmeasured = match unmeasured {
+        0 => String::new(),
+        count => format!(
+            "<p class=\"quiet\">{} on no branch, or not yet seen by a sync: not measured.</p>",
+            counted(count, "worktree")
+        ),
+    };
+    if worktrees.is_empty() {
+        return unmeasured;
+    }
+    let mut lines = String::from(
+        "<p class=\"quiet\">Worktrees, each against the branch it is built on:</p>\
+         <ul class=\"worktrees\">",
+    );
+    for found in worktrees {
+        let base = plain(&found.base);
+        let mut notes = vec![match found.behind {
+            0 => format!("level with <code>{base}</code>"),
+            behind => format!("{behind} behind <code>{base}</code>"),
+        }];
+        if found.base_from == worktree::GUESSED {
+            notes.push("base guessed".to_string());
+        }
+        if !found.conflicts.is_empty() {
+            notes.push("would conflict".to_string());
+        }
+        if found.uncommitted > 0 {
+            notes.push(format!(
+                "{} uncommitted",
+                counted(found.uncommitted, "file")
+            ));
+        }
+        match found.unpushed {
+            // Never pushed, or merged and deleted there: the page cannot tell which.
+            None => notes.push("no branch on origin".to_string()),
+            Some(0) => {}
+            Some(ahead) => notes.push(format!("{} not pushed", counted(ahead as usize, "commit"))),
+        }
+        let waits = !found.conflicts.is_empty() || (found.stacked && found.behind > 0);
+        lines.push_str(&format!(
+            "<li{} style=\"margin-left: {}rem\"><code>{}</code> {}</li>",
+            if waits { " class=\"orange\"" } else { "" },
+            // A step in for each branch between it and the bottom of its stack.
+            worktree::depth(found, worktrees) as f64 * 1.25,
+            plain(&found.branch),
+            notes.join(", ")
+        ));
+    }
+    lines.push_str("</ul>");
+    lines + &unmeasured
+}
+
+/// One clone's row: its branch, its state as `status` words it, what the last sync did to it, the
+/// findings about it and its worktrees.
 fn clone_row(
     name: &str,
     status: Option<&RepoStatus>,
     last: Option<&sync::RepoResult>,
     items: &[&Item],
     slice_branch: Option<&str>,
+    worktrees: &[worktree::Checked],
 ) -> String {
     let level = items.iter().map(|item| item.level).max();
     let (class, label) = level_class(level);
@@ -162,6 +221,11 @@ fn clone_row(
             plain(wanted)
         ));
     }
+    let extra = status.map_or(0, |status| status.worktrees.len());
+    detail.push_str(&worktree_lines(
+        worktrees,
+        extra.saturating_sub(worktrees.len()),
+    ));
     if let Some(last) = last {
         detail.push_str(&format!(
             "<p class=\"quiet\">Last sync, {}: {}</p>",
@@ -291,6 +355,7 @@ fn render(ws: &Workspace) -> Result<(String, Written)> {
     let repos = status::inspect(ws)?;
     let items = next::items(ws)?;
     let last = sync::last(ws);
+    let worktrees = worktree::last(ws);
     let mut findings: Vec<&Item> = items.iter().collect();
     findings.sort_by_key(|item| std::cmp::Reverse(item.level));
     let written = Written {
@@ -344,6 +409,7 @@ fn render(ws: &Workspace) -> Result<(String, Written)> {
                 last.repos.get(name),
                 &about,
                 slice_branch.as_deref(),
+                worktrees.get(name).map_or(&[], Vec::as_slice),
             ));
         }
         body.push_str("</tbody></table></section>\n");
@@ -418,7 +484,11 @@ pub fn state_summary(ws: &Workspace) -> Option<String> {
 /// hour: its level, its kind and the repos it is about. Turning from orange to red is a new one.
 fn key(item: &Item) -> String {
     let (level, _) = level_class(Some(item.level));
-    format!("{level} {}: {}", item.kind, item.repos.join(" "))
+    let subject = match &item.subject {
+        Some(subject) => format!(" {subject}"),
+        None => String::new(),
+    };
+    format!("{level} {}: {}{subject}", item.kind, item.repos.join(" "))
 }
 
 /// The findings the page held when the timer last wrote it, one a line.
@@ -566,6 +636,9 @@ tr.red .mark { background: var(--red); }
 .items { margin: 0.4rem 0 0; padding: 0; list-style: none; }
 .items li { margin-top: 0.3rem; padding: 0.35rem 0.6rem; border-left: 3px solid; border-radius: 0 4px 4px 0; overflow-wrap: anywhere; }
 .items li.orange { border-color: var(--orange); background: var(--orange-wash); }
+.worktrees { margin: 0.2rem 0 0; padding: 0; list-style: none; color: var(--quiet); font-size: 0.87rem; }
+.worktrees li { margin-top: 0.15rem; overflow-wrap: anywhere; }
+.worktrees li.orange { padding-left: 0.4rem; border-left: 3px solid var(--orange); }
 .items li.red { border-color: var(--red); background: var(--red-wash); }
 footer { padding-top: 1rem; border-top: 1px solid var(--rule); color: var(--quiet); font-size: 0.9rem; }
 footer p { margin: 0.4rem 0; max-width: 60rem; }

@@ -12,10 +12,10 @@ use tempfile::TempDir;
 const REPOS: [&str; 4] = ["shared-lib", "backend", "frontend", "py-client"];
 
 /// Ignore the developer's git configuration and use a fixed identity. No test puts a notification
-/// or a menu bar item on the developer's screen: one that wants to see it posted or started names
-/// a program of its own.
+/// or a menu bar item on the developer's screen, or asks the developer's `gh` about a worktree:
+/// one that wants to see it posted, started or asked names a program of its own.
 fn run(command: &mut Command) -> Output {
-    for stand_in in ["MONOLIT_NOTIFIER", "MONOLIT_MENUBAR"] {
+    for stand_in in ["MONOLIT_NOTIFIER", "MONOLIT_MENUBAR", "MONOLIT_GH"] {
         if !command.get_envs().any(|(name, _)| name == stand_in) {
             command.env(stand_in, "");
         }
@@ -110,7 +110,19 @@ impl Fixture {
             .current_dir(&self.ws)
             .args(args)
             .env("PATH", path)
+            .env("MONOLIT_GH", "gh")
             .env("FAKE_GH_STATE", &self.gh_state))
+    }
+
+    /// A linked worktree of `repo`, outside the workspace, on a new branch cut from `from`.
+    fn add_worktree(&self, repo: &str, branch: &str, from: &str) -> PathBuf {
+        let path = self.work.join("trees").join(branch);
+        let at = path.to_str().unwrap();
+        git(
+            &self.clone_dir(repo),
+            &["worktree", "add", "--quiet", "-b", branch, at, from],
+        );
+        path
     }
 
     fn monolit_gh(&self, args: &[&str]) -> String {
@@ -2681,6 +2693,123 @@ fn the_page_leaves_what_it_says_beside_it_for_the_menu_bar_item() {
         "{first}"
     );
     assert!(!fixture.ws.join(".monolit/page.json.draft").exists());
+}
+
+#[test]
+fn sync_measures_each_worktree_against_the_branch_it_is_built_on_and_moves_none() {
+    let fixture = Fixture::synced();
+    let one = fixture.add_worktree("backend", "pr-1", "origin/main");
+    commit(&one, "NEWS.md", "ours\n");
+    let two = fixture.add_worktree("backend", "pr-2", "pr-1");
+    commit(&two, "MORE.md", "more\n");
+    let open = |number: u64, head: &str, base: &str| {
+        json!({
+            "repo": "backend", "number": number, "state": "OPEN",
+            "headRefName": head, "baseRefName": base, "headRefOid": "",
+        })
+    };
+    let prs = json!({ "prs": [open(1, "pr-1", "main"), open(2, "pr-2", "pr-1")] });
+    fs::write(&fixture.gh_state, prs.to_string()).unwrap();
+    let tips = || {
+        (
+            git(&one, &["rev-parse", "HEAD"]),
+            git(&two, &["rev-parse", "HEAD"]),
+        )
+    };
+    let before = tips();
+    let found =
+        || -> Value { serde_json::from_str(&fixture.read(".monolit/worktrees.json")).unwrap() };
+
+    // The default branch moves under the stack, in a file its bottom branch changed. That is
+    // the bottom branch's to settle, and says nothing of the one built on it.
+    fixture.push_upstream("backend", "NEWS.md", "theirs\n");
+    fixture.monolit_gh(&["sync"]);
+    assert_eq!(
+        monolit(&fixture.ws, &["next"]),
+        "backend: the worktree on pr-1 would conflict with origin/main in NEWS.md: settle it in \
+         the worktree; monolit does not move one\n"
+    );
+    let record = found();
+    let backend = &record["backend"];
+    assert_eq!(
+        (
+            &backend[0]["branch"],
+            &backend[0]["base"],
+            &backend[0]["base_from"]
+        ),
+        (
+            &json!("pr-1"),
+            &json!("origin/main"),
+            &json!("pull request")
+        )
+    );
+    assert_eq!(
+        (
+            &backend[1]["branch"],
+            &backend[1]["base"],
+            &backend[1]["behind"]
+        ),
+        (&json!("pr-2"), &json!("pr-1"), &json!(0))
+    );
+    let recorded = usage_lines(&fixture);
+    let synced = recorded.iter().rev().find(|run| run["command"] == "sync");
+    let did = &synced.unwrap()["did"];
+    assert_eq!(
+        did["worktree's base read from its pull request"], 2,
+        "{did}"
+    );
+    assert_eq!(did["worktree would conflict with its base"], 1, "{did}");
+    assert_eq!(tips(), before, "no worktree is moved");
+    assert_eq!(git(&one, &["status", "--porcelain"]), "");
+
+    monolit(&fixture.ws, &["page"]);
+    let page = fixture.read(".monolit/page.html");
+    assert!(
+        page.contains(
+            "<li class=\"orange\" style=\"margin-left: 0rem\"><code>pr-1</code> 1 behind \
+             <code>origin/main</code>, would conflict, no branch on origin</li>\
+             <li style=\"margin-left: 1.25rem\"><code>pr-2</code> level with <code>pr-1</code>, \
+             no branch on origin</li>"
+        ),
+        "{page}"
+    );
+
+    // The branch below gains a commit: the one above is to be replayed onto it.
+    commit(&one, "FIX.md", "fix\n");
+    fixture.monolit_gh(&["sync"]);
+    let next = monolit(&fixture.ws, &["next"]);
+    assert!(
+        next.contains(
+            "backend: the worktree on pr-2 is 1 commit behind pr-1, the branch it is built on: \
+             replay it onto that branch\n"
+        ),
+        "{next}"
+    );
+
+    // With no pull request to read it from, the base is guessed from the history, and said to be.
+    monolit(&fixture.ws, &["sync"]);
+    let record = found();
+    let backend = &record["backend"];
+    assert_eq!(
+        (&backend[0]["base"], &backend[0]["base_from"]),
+        (&json!("origin/main"), &json!("default"))
+    );
+    assert_eq!(
+        (&backend[1]["base"], &backend[1]["base_from"]),
+        (&json!("pr-1"), &json!("guessed"))
+    );
+    let next = monolit(&fixture.ws, &["next"]);
+    assert!(
+        next.contains(
+            "pr-2 is 1 commit behind pr-1, the branch it is built on (its base is a guess: it \
+             has no open pull request): replay it onto that branch\n"
+        ),
+        "{next}"
+    );
+
+    // A sync of another repo keeps what was found here.
+    monolit(&fixture.ws, &["sync", "frontend"]);
+    assert_eq!(found()["backend"].as_array().unwrap().len(), 2);
 }
 
 #[test]

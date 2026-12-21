@@ -49,6 +49,7 @@ If `cargo` is not found, run `source "$HOME/.cargo/env"` first.
 - `src/usage.rs` `usage`: the record of which commands are run, by whom, and what each did; `main` writes a line per run
 - `src/report.rs` `usage --report`: a week of that record as counts that name no repo; the timer writes one a week
 - `src/snapshot.rs`, `src/unit.rs` `snapshot ...` and `unit ...`: copies of uncommitted work, and the log built on them
+- `src/worktree.rs` what a sync finds of each linked worktree: the branch it is built on, and whether that would still merge
 - `src/status.rs`, `src/next.rs` `status` and `next`: what each clone needs attention for, and what to do about it
 - `src/page.rs` `page`: the same as one HTML file for a person, which the timer rewrites
 - `src/notify.rs` the desktop notification the timer posts for what is new on the page
@@ -69,6 +70,7 @@ If `cargo` is not found, run `source "$HOME/.cargo/env"` first.
 - Nothing is ever added to or changed inside the repos a workspace manages.
 - Clones stay real, independent git repos. No history rewriting or importing.
 - Sync never rebases unless asked, and never discards local work.
+- A linked worktree is never moved: no merge, rebase or checkout. It is read.
 - Generated files are deterministic from `monolit.toml` and `monolit.lock`.
 
 ## Things that are easy to get wrong
@@ -98,8 +100,9 @@ If `cargo` is not found, run `source "$HOME/.cargo/env"` first.
   no stash, ref or object. Read with git, store under `.monolit/`.
 - Tests that depend on the time set `MONOLIT_NOW` (seconds since 1970).
 - No test may put a notification or a menu bar item on the developer's
-  screen. The tests' `run` sets `MONOLIT_NOTIFIER` and `MONOLIT_MENUBAR` to
-  nothing; a new way of running the binary in a test must do the same. No test
+  screen, or ask the developer's `gh` about a fixture. The tests' `run` sets
+  `MONOLIT_NOTIFIER`, `MONOLIT_MENUBAR` and `MONOLIT_GH` to nothing; a new way
+  of running the binary in a test must do the same. No test
   runs `schedule install` or `menubar install`: they load a launchd job for
   real.
 - `src/menubar.js` runs under `osascript`, which no test starts. After

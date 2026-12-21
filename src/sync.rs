@@ -20,6 +20,7 @@ use crate::snapshot;
 use crate::testing;
 use crate::text::{listed, print_table};
 use crate::usage;
+use crate::worktree;
 
 const MAX_PARALLEL_REPOS: usize = 8;
 
@@ -127,6 +128,8 @@ pub fn sync(ws: &Workspace, moves: Moves, only: &[String], held: Option<&str>) -
     let mut all_ok = true;
     let now = snapshot::now();
     let mut record = last(ws);
+    let mut worktrees = BTreeMap::new();
+    let found_before = worktree::last(ws);
     // A sync of the repos named says nothing of the others: when the workspace was last synced,
     // what held it and whether it was offline stay as the last sync of all of them left them.
     if only.is_empty() {
@@ -142,6 +145,11 @@ pub fn sync(ws: &Workspace, moves: Moves, only: &[String], held: Option<&str>) -
             Ok((entry, summary)) => {
                 let commit = git::short(&entry.commit).to_string();
                 lock.repos.insert(name.clone(), entry);
+                // After the fetch, so each is measured against what its base is now.
+                let before = found_before.get(name).map_or(&[][..], Vec::as_slice);
+                if let Some(found) = worktree::check(&ws.root.join(name), before) {
+                    worktrees.insert(name.clone(), found);
+                }
                 (commit, false, summary)
             }
             Err(Failed { error, .. }) => {
@@ -162,6 +170,7 @@ pub fn sync(ws: &Workspace, moves: Moves, only: &[String], held: Option<&str>) -
     if let Ok(text) = serde_json::to_string_pretty(&record) {
         let _ = fs::write(ws.root.join(LAST), text + "\n");
     }
+    worktree::record(ws, worktrees);
     // The repos that were not asked for are locked at what their clones
     // already know of upstream: nothing is fetched and no checkout moves.
     for (name, spec) in others {
@@ -638,6 +647,20 @@ fn merge_default_branch(dir: &Path, branch: &str, after: &AfterMerge) -> Result<
 /// the index. `None` when it would merge cleanly, and when git cannot say: `merge-tree
 /// --write-tree` came with git 2.38, and an older git is left to find out by merging.
 fn trial_merge(dir: &Path, upstream: &str) -> Result<Option<Trial>> {
+    trial_merge_into(dir, "HEAD", upstream)
+}
+
+/// The files a merge of `theirs` into `ours` would conflict in; none when it would merge
+/// cleanly, and when git cannot say.
+pub fn would_conflict(dir: &Path, ours: &str, theirs: &str) -> Vec<String> {
+    trial_merge_into(dir, ours, theirs)
+        .ok()
+        .flatten()
+        .map(|trial| trial.conflicted)
+        .unwrap_or_default()
+}
+
+fn trial_merge_into(dir: &Path, ours: &str, upstream: &str) -> Result<Option<Trial>> {
     let merge = git::run(
         dir,
         &[
@@ -647,7 +670,7 @@ fn trial_merge(dir: &Path, upstream: &str) -> Result<Option<Trial>> {
             "merge-tree",
             "--write-tree",
             "--name-only",
-            "HEAD",
+            ours,
             upstream,
         ],
     )?;

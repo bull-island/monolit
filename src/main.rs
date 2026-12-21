@@ -36,6 +36,7 @@ mod text;
 mod timings;
 mod unit;
 mod usage;
+mod worktree;
 
 use std::any::Any;
 use std::panic;

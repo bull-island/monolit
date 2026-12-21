@@ -6,6 +6,7 @@
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -104,6 +105,35 @@ pub fn find_pr(dir: &Path, branch: &str) -> Result<Option<PullRequest>> {
     Ok(prs.into_iter().max_by_key(|pr| (pr.is_open(), pr.number)))
 }
 
+/// The branch the open pull request for `branch` is to merge into; `None` when it has none open.
+pub fn open_base(dir: &Path, branch: &str) -> Result<Option<String>> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Listed {
+        state: String,
+        base_ref_name: Option<String>,
+    }
+    let listing = [
+        "pr",
+        "list",
+        "--head",
+        branch,
+        "--state",
+        "open",
+        "--limit",
+        "5",
+        "--json",
+        "state,baseRefName",
+    ];
+    let json = gh_within(dir, &listing, ASKED_BY_SYNC)?;
+    let prs: Vec<Listed> =
+        serde_json::from_str(&json).context("unexpected output from `gh pr list`")?;
+    Ok(prs
+        .into_iter()
+        .find(|pr| pr.state == "OPEN")
+        .and_then(|pr| pr.base_ref_name))
+}
+
 pub fn create_pr(
     dir: &Path,
     branch: &str,
@@ -141,6 +171,39 @@ pub fn set_body(dir: &Path, number: u64, body: &str) -> Result<()> {
 
 pub fn mark_ready(dir: &Path, number: u64) -> Result<()> {
     gh(dir, &["pr", "ready", &number.to_string()], None).map(drop)
+}
+
+/// How long a sync waits for `gh`. It holds the workspace's lock meanwhile, and a `gh` waiting on
+/// a login or a network that is not there would otherwise hold every later sync too.
+const ASKED_BY_SYNC: Duration = Duration::from_secs(10);
+
+/// `gh`, given up on and stopped once `limit` has passed.
+fn gh_within(dir: &Path, args: &[&str], limit: Duration) -> Result<String> {
+    let mut child = Command::new("gh")
+        .current_dir(dir)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("cannot run `gh`")?;
+    let started = Instant::now();
+    loop {
+        if child.try_wait()?.is_some() {
+            break;
+        }
+        if started.elapsed() > limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("gh {} took longer than {limit:?}", args[..2].join(" "));
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let output = child.wait_with_output()?;
+    if !output.status.success() {
+        bail!("gh {} failed", args[..2].join(" "));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 fn gh(dir: &Path, args: &[&str], stdin: Option<&str>) -> Result<String> {

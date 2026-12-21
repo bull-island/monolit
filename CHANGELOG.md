@@ -52,6 +52,32 @@ A session doing this keeps to three rules:
   is reported through it either: what a session finds stays in the session, or
   goes where the owner says.
 
+## 2026-12-21, evening: worktrees are measured against what they are built on
+
+### Added
+
+- **A sync now checks every linked worktree that has a branch**, and moves
+  none. It asks git whether the branch the worktree is built on would still
+  merge cleanly, without touching the worktree. One that would conflict, and
+  one that is behind the branch it is stacked on, are findings: in `next`, on
+  the page and its menu bar item, and told once by the notification.
+- **Stacks are understood.** A branch's base is read from its open pull
+  request through `gh`, and guessed from the reflog and the history where
+  there is none, so the default branch moving flags only the bottom of a
+  stack.
+- The page lists each clone's worktrees: branch, base, how far behind, and
+  what is uncommitted or not pushed.
+- This is a trial. `OPINIONS.md`, under "Trials", says what would count as it
+  working.
+
+### After updating
+
+- Nothing has to be done. The first sync after the update fills in
+  `.monolit/worktrees.json`, and may tell of worktrees that already conflict.
+- A sync now runs `gh pr list` once for each worktree, with the login `gh`
+  already has. Where `gh` is missing or not logged in, bases are guessed and
+  nothing fails. `MONOLIT_GH` set to nothing turns the asking off.
+
 ## 2026-12-21, afternoon: a dot in the menu bar
 
 ### Added

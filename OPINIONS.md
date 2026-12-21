@@ -282,6 +282,20 @@ working is written here before it is built, and the weekly report
   if that count stays at zero while merges stand refused: then a red dot is
   passed over as the log was, and it is removed.
 
+- **Worktrees measured against their base** (2026-12-21, judged on the reports
+  up to 2027-01-31). The code meant for review is written in worktrees, eight
+  of them in the week measured, and nothing watched them: a sync moves the
+  clones and leaves worktrees alone, as it should, since moving one is a push
+  to an open pull request. Now a sync asks, for each, whether the branch it is
+  built on would still merge, and says so when it would not, or when the
+  branch below in a stack has moved. It has worked if the reports count
+  worktrees found to conflict, or behind the branch they are stacked on, and
+  those findings are gone within a day or two: they were acted on before a
+  reviewer met them. It has not if the count of bases guessed is most of them
+  and the findings are wrong for it, or if findings stand for a week: then it
+  is noise beside what the forge already shows on the pull request, and it is
+  removed.
+
 ## What already exists
 
 - Syncing and running commands across repos: `mani`, `meta`, Google's `repo`,

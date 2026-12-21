@@ -146,6 +146,36 @@ been edited since, or the branch has gained a commit or been left, the merge is
 kept instead, and the repo's row names what was in the way and the
 `git reset --keep <commit>` that undoes it.
 
+**Worktrees are measured, never moved.** A linked worktree is where a pull
+request's branch is worked on. Merging or rebasing one would be a push to an
+open pull request and a run of its CI that nobody chose, so a sync leaves
+every worktree as it is. After fetching a repo it asks git one thing of each
+worktree that has a branch: would the branch it is built on still merge
+cleanly? `git merge-tree` answers without touching the worktree or its index.
+
+- **Each is measured against its own base.** Pull requests are stacked, and a
+  branch built on another is measured against that one, so the default branch
+  moving flags the bottom of a stack and not every branch above it.
+- **The base is read from the open pull request**, through `gh`, where there
+  is one. Otherwise it is guessed: the reflog says what a branch was created
+  from, and failing that the base is the other worktree's branch, created no
+  later, that leaves this one the fewest commits of its own. With neither, it
+  is the default branch. A guessed base is said to be one. The base need not
+  be another worktree's branch: a pull request into a release branch is
+  measured against that branch.
+- **`gh` is given ten seconds.** If it fails or runs out of time, the rest of
+  that sync does not ask it again, and a base read from a pull request at the
+  sync before still stands.
+- **Two things are findings**, in `next` and on the page, orange, and told
+  once by the notification: a worktree that would conflict with its base, with
+  the files; and a worktree that is behind the branch it is stacked on, which
+  is to be replayed onto it. A worktree that is only behind the default
+  branch is not one: the page gives the count and asks nothing.
+- What was found is kept in `.monolit/worktrees.json` until the repo's next
+  sync. A repo that could not be fetched keeps what was found before.
+- `MONOLIT_GH`, set to nothing in the environment of a sync, stops it asking
+  `gh`, and every base is then guessed.
+
 **Waiting for quiet.** A sync started by the timer or the session hook (below)
 always fetches and writes the lock and the map, but moves checkouts only when
 nothing is at work on them. It asks twice: as it starts, and again for each
@@ -244,6 +274,9 @@ findings where a person will see them: one self-contained HTML file,
 - **Each clone**, under its slice with the active slice first: its branch, its
   state as `status` words it, what the last sync did to it, and each finding
   about it with the command that deals with it.
+- **Each clone's worktrees**, a stack from its bottom up: the branch, what it
+  is measured against, how far behind that it is, whether it would conflict,
+  and what in it is uncommitted or not pushed.
 - **About the workspace** at the foot: when the last sync ran and what held
   it, the last seven days in six numbers, and links to the logs.
 - **The timer rewrites it** after every sync, so with `monolit schedule

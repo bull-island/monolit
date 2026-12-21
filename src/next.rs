@@ -13,8 +13,9 @@ use crate::manifest::{Mode, Workspace};
 use crate::snapshot;
 use crate::status::{self, RepoStatus};
 use crate::sync;
-use crate::text::{counted, counted_as, names};
+use crate::text::{counted, counted_as, listed, names};
 use crate::unit;
+use crate::worktree;
 
 /// A working branch this far behind the default branch is drifting: CI on it tests old code.
 const DRIFT_COMMITS: u32 = 5;
@@ -38,6 +39,8 @@ pub struct Item {
     pub kind: &'static str,
     /// The repos it is about; none for one about the workspace.
     pub repos: Vec<String>,
+    /// What in those repos it is about, where a repo can have several of the kind: a branch.
+    pub subject: Option<String>,
     pub text: String,
     /// It comes and goes with an agent's work or the network, and asks nothing of a person.
     pub passing: bool,
@@ -49,9 +52,15 @@ impl Item {
             level: Level::Orange,
             kind,
             repos: repos.iter().map(|repo| repo.to_string()).collect(),
+            subject: None,
             text,
             passing: false,
         }
+    }
+
+    fn about(mut self, subject: &str) -> Self {
+        self.subject = Some(subject.to_string());
+        self
     }
 
     fn passing(mut self) -> Self {
@@ -196,6 +205,47 @@ pub fn items(ws: &Workspace) -> Result<Vec<Item>> {
                     status.name
                 ),
             ));
+        }
+    }
+    // A branch a pull request is opened from. Nothing moves it but its owner, so it is said
+    // while there is still time to settle it there.
+    for (repo, worktrees) in worktree::last(ws) {
+        for found in &worktrees {
+            let guessed = match found.base_from.as_str() {
+                worktree::GUESSED => " (its base is a guess: it has no open pull request)",
+                _ => "",
+            };
+            if !found.conflicts.is_empty() {
+                items.push(
+                    Item::new(
+                        "worktree would conflict",
+                        &[&repo],
+                        format!(
+                            "{repo}: the worktree on {} would conflict with {} in {}{guessed}: \
+                             settle it in the worktree; monolit does not move one",
+                            found.branch,
+                            found.base,
+                            listed(found.conflicts.iter().cloned())
+                        ),
+                    )
+                    .about(&found.branch),
+                );
+            } else if found.stacked && found.behind > 0 {
+                items.push(
+                    Item::new(
+                        "worktree behind its base",
+                        &[&repo],
+                        format!(
+                            "{repo}: the worktree on {} is {} behind {}, the branch it is built \
+                             on{guessed}: replay it onto that branch",
+                            found.branch,
+                            counted(found.behind as usize, "commit"),
+                            found.base
+                        ),
+                    )
+                    .about(&found.branch),
+                );
+            }
         }
     }
     for status in &cloned {
