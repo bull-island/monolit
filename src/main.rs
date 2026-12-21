@@ -20,6 +20,7 @@ mod manifest;
 mod map;
 mod mode;
 mod next;
+mod notify;
 mod page;
 mod quiet;
 mod report;

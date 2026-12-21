@@ -11,8 +11,15 @@ use tempfile::TempDir;
 
 const REPOS: [&str; 4] = ["shared-lib", "backend", "frontend", "py-client"];
 
-/// Ignore the developer's git configuration and use a fixed identity.
+/// Ignore the developer's git configuration and use a fixed identity. No test puts a notification
+/// on the developer's screen: one that wants to see it posted names a program of its own.
 fn run(command: &mut Command) -> Output {
+    if !command
+        .get_envs()
+        .any(|(name, _)| name == "MONOLIT_NOTIFIER")
+    {
+        command.env("MONOLIT_NOTIFIER", "");
+    }
     command
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -2485,6 +2492,105 @@ fn the_timer_rewrites_the_page_and_a_failed_sync_turns_it_red() {
         "{ran}"
     );
     assert_eq!(monolit(&fixture.ws, &["next"]), "");
+}
+
+#[test]
+fn the_timer_notifies_once_of_what_is_new_on_the_page_and_not_of_what_passes() {
+    let (fixture, backend) = working_on_dev();
+    monolit(&fixture.ws, &["sync"]);
+    // Stands in for the system's notifier: a line for each notification it is handed.
+    let notifier = fixture.bin.join("notifier");
+    fs::write(
+        &notifier,
+        "#!/bin/sh\nprintf '%s | %s | %s\\n' \"$1\" \"$2\" \"$3\" >> \"$(dirname \"$0\")/posted\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&notifier, fs::Permissions::from_mode(0o755)).unwrap();
+    let posted = || fs::read_to_string(fixture.bin.join("posted")).unwrap_or_default();
+    let start = 1_800_000_000;
+    let timer = |hours: u64| {
+        let output = run(Command::new(env!("CARGO_BIN_EXE_monolit"))
+            .current_dir(&fixture.ws)
+            .args(["schedule", "run"])
+            .env("MONOLIT_NOW", (start + hours * 3_600).to_string())
+            .env("MONOLIT_NOTIFIER", &notifier));
+        String::from_utf8(output.stdout).unwrap()
+    };
+
+    // All clear is nothing to tell, and neither are checks an agent is holding off a repo.
+    timer(0);
+    monolit(&fixture.ws, &["hold", "frontend"]);
+    let held = timer(1);
+    assert!(
+        held.ends_with("page: .monolit/page.html: 1 worth a look\n"),
+        "{held}"
+    );
+    assert_eq!(posted(), "");
+    monolit(&fixture.ws, &["release", "frontend"]);
+
+    // A merge newly refused is told, once.
+    commit(&backend, "NEWS.md", "ours\n");
+    fixture.push_upstream("backend", "NEWS.md", "theirs\n");
+    timer(2);
+    assert_eq!(
+        posted(),
+        format!(
+            "monolit: ws | backend: 1 behind origin/main, its merge refused since 2027-01-15 \
+             10:00 (conflict in NEWS.md): git merge origin/main in backend/ and settle it by \
+             hand, once. monolit page --open shows it. | {}\n",
+            fixture.ws.join(".monolit/page.html").display()
+        )
+    );
+    let recorded = usage_lines(&fixture);
+    let did = &recorded.last().unwrap()["did"];
+    assert_eq!(did["notified of something new on the page"], 1, "{did}");
+    timer(3);
+    timer(4);
+    assert_eq!(
+        posted().lines().count(),
+        1,
+        "a finding that stands is told once"
+    );
+
+    // Settled, then refused again: that is new again. With it, a second thing new at once.
+    git(&backend, &["merge", "--quiet", "-X", "ours", "origin/main"]);
+    timer(5);
+    fixture.push_upstream("backend", "NEWS.md", "theirs again\n");
+    commit(&backend, "NEWS.md", "ours again\n");
+    fs::rename(
+        fixture.upstream.join("frontend.git"),
+        fixture.upstream.join("moved.git"),
+    )
+    .unwrap();
+    timer(6);
+    let all = posted();
+    assert_eq!(all.lines().count(), 2, "{all}");
+    assert!(
+        all.lines().nth(1).unwrap().contains(
+            "monolit: ws | frontend: the last sync failed: monolit sync frontend tries again \
+             and says why. And 1 more. monolit page --open shows it. | "
+        ),
+        "{all}"
+    );
+
+    // A workspace can ask not to be told.
+    let manifest = fixture.read("monolit.toml");
+    fs::write(
+        fixture.ws.join("monolit.toml"),
+        manifest + "\n[page]\nnotify = false\n",
+    )
+    .unwrap();
+    fs::rename(
+        fixture.upstream.join("shared-lib.git"),
+        fixture.upstream.join("moved-too.git"),
+    )
+    .unwrap();
+    let quiet = timer(7);
+    assert!(
+        quiet.contains("page: .monolit/page.html: 2 to fix now\n"),
+        "{quiet}"
+    );
+    assert_eq!(posted().lines().count(), 2);
 }
 
 #[test]

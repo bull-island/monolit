@@ -264,6 +264,16 @@ working is written here before it is built, and the weekly report
   runs that wrote the page red falls week on week. It has not if merges stand
   refused for days as before, or if `page` is never run and the file never
   opened: then a person does not look at a page either, and it is removed.
+- **A notification for what is new on the page** (2026-12-21, judged with the
+  page). A page is only looked at when something sends a person to it. The
+  timer posts one notification when the page gains a finding that will not
+  pass by itself. It has worked if the report's count of notifications is a
+  few a week and refused merges are cleared within the day they are told. It
+  has not if it is turned off (`[page] notify = false`), or if the count runs
+  to several a day: then it is telling of things nobody needs to act on, and
+  which findings it tells of is cut again before anything else is added. A
+  menu bar item waits on this: it is worth building only once the page is
+  shown to be looked at.
 
 ## What already exists
 

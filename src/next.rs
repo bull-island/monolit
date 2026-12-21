@@ -39,6 +39,8 @@ pub struct Item {
     /// The repos it is about; none for one about the workspace.
     pub repos: Vec<String>,
     pub text: String,
+    /// It comes and goes with an agent's work or the network, and asks nothing of a person.
+    pub passing: bool,
 }
 
 impl Item {
@@ -48,7 +50,13 @@ impl Item {
             kind,
             repos: repos.iter().map(|repo| repo.to_string()).collect(),
             text,
+            passing: false,
         }
+    }
+
+    fn passing(mut self) -> Self {
+        self.passing = true;
+        self
     }
 
     fn red(mut self) -> Self {
@@ -88,12 +96,12 @@ pub fn items(ws: &Workspace) -> Result<Vec<Item>> {
     items.extend(
         check::background_lines(ws)
             .into_iter()
-            .map(|line| Item::new("background check", &[], line)),
+            .map(|line| Item::new("background check", &[], line).passing()),
     );
     items.extend(
         hold::lines(ws)
             .into_iter()
-            .map(|line| Item::new("checks held", &[], line)),
+            .map(|line| Item::new("checks held", &[], line).passing()),
     );
 
     // Work that exists nowhere else.
@@ -103,17 +111,20 @@ pub fn items(ws: &Workspace) -> Result<Vec<Item>> {
         .map(|status| status.name.as_str())
         .collect();
     if !unsaved.is_empty() {
-        items.push(Item::new(
-            "no snapshot",
-            &unsaved,
-            format!(
-                "{}: uncommitted work with no snapshot in the last hour: `monolit snapshot`",
-                names(&unsaved)
-            ),
-        ));
+        items.push(
+            Item::new(
+                "no snapshot",
+                &unsaved,
+                format!(
+                    "{}: uncommitted work with no snapshot in the last hour: `monolit snapshot`",
+                    names(&unsaved)
+                ),
+            )
+            .passing(),
+        );
     }
     if let Some(line) = unit::status_line(ws)?.filter(|line| line.starts_with("no unit open")) {
-        items.push(Item::new("no unit", &[], line));
+        items.push(Item::new("no unit", &[], line).passing());
     }
     let stale = artifact::stale_file_copies(ws);
     if !stale.is_empty() {
@@ -256,13 +267,10 @@ fn sync_failures(ws: &Workspace) -> Option<Item> {
     let last = sync::last(ws);
     let ago = snapshot::age(snapshot::now().saturating_sub(last.at));
     if last.offline {
-        return Some(Item::new(
-            "offline",
-            &[],
-            format!(
-                "no repo could be fetched at the last sync, {ago} ago: this machine looked offline"
-            ),
-        ));
+        let text = format!(
+            "no repo could be fetched at the last sync, {ago} ago: this machine looked offline"
+        );
+        return Some(Item::new("offline", &[], text).passing());
     }
     let failed: Vec<&str> = last
         .repos

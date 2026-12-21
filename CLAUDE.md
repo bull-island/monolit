@@ -51,6 +51,7 @@ If `cargo` is not found, run `source "$HOME/.cargo/env"` first.
 - `src/snapshot.rs`, `src/unit.rs` `snapshot ...` and `unit ...`: copies of uncommitted work, and the log built on them
 - `src/status.rs`, `src/next.rs` `status` and `next`: what each clone needs attention for, and what to do about it
 - `src/page.rs` `page`: the same as one HTML file for a person, which the timer rewrites
+- `src/notify.rs` the desktop notification the timer posts for what is new on the page
 - `src/mode.rs` `mode`: prototype and production, and the hook that refuses new branches in prototype
 - `src/hold.rs` `hold` and `release`: keeping the checks off a repo while its files are being changed
 - `src/quiet.rs` whether an automatic sync may move checkouts
@@ -95,6 +96,9 @@ If `cargo` is not found, run `source "$HOME/.cargo/env"` first.
 - Snapshots, units and checks must not write into a clone, its `.git` included:
   no stash, ref or object. Read with git, store under `.monolit/`.
 - Tests that depend on the time set `MONOLIT_NOW` (seconds since 1970).
+- No test may put a notification on the developer's screen. The tests' `run`
+  sets `MONOLIT_NOTIFIER` to nothing; a new way of running the binary in a
+  test must do the same.
 - The usage record and the report are meant to leave the machine, so they hold
   no value read at run time: no repo's name, branch, path or typed word.
   `usage::did` takes a `&'static str` for that reason; do not format one. A

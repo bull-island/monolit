@@ -52,6 +52,29 @@ A session doing this keeps to three rules:
   is reported through it either: what a session finds stays in the session, or
   goes where the owner says.
 
+## 2026-12-21, last: a notification for what is new on the page
+
+### Added
+
+- **The timer posts one desktop notification** when a timed sync leaves the
+  page with a finding it did not have at the run before: a merge newly
+  refused, a repo whose sync newly failed, a branch that has drifted. A
+  finding that stands is told once. Findings that pass by themselves (checks
+  held or running, work not yet snapshotted, a machine that was offline) are
+  on the page and are not told.
+- On macOS it is posted with `osascript`; elsewhere nothing is posted.
+  `[page] notify = false` in `monolit.toml` turns it off.
+- This is a trial, judged with the page. `OPINIONS.md`, under "Trials", says
+  what would count as it working.
+
+### After updating
+
+- The first timed sync after the update tells of whatever the page already
+  holds, once. macOS may ask whether Script Editor may show notifications;
+  until the owner allows it, nothing appears. Tell the owner so.
+- A notification does not open the page when clicked: `monolit page --open`
+  does.
+
 ## 2026-12-21, later still: a page for the person
 
 ### Added

@@ -45,6 +45,21 @@ pub struct Manifest {
     pub sync: SyncSpec,
     #[serde(default)]
     pub slices: BTreeMap<String, SliceSpec>,
+    #[serde(default)]
+    pub page: PageSpec,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct PageSpec {
+    /// Whether the timer posts a notification when the page gains something to fix or look at.
+    pub notify: bool,
+}
+
+impl Default for PageSpec {
+    fn default() -> Self {
+        Self { notify: true }
+    }
 }
 
 /// A piece of work that cuts through several repos, with a folder of its own, `slices/<name>/`,

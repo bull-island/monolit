@@ -256,6 +256,28 @@ The timer also notes how the workspace stood as it wrote the page (`page
 written: something to fix`, `something worth a look` or `all clear`), so the
 weekly report says how many runs found it red.
 
+**A notification for what is new.** When a timed sync leaves the page with a
+finding it did not have at the run before, the timer posts one desktop
+notification: the finding's line, how many more came with it, and `monolit
+page --open`.
+
+- A finding that stands is told once, not at every run. One that is settled
+  and comes back is told again, and so is one that turns from orange to red.
+- Findings that pass by themselves are on the page and are not told: a check
+  running or held while an agent works, work not yet snapshotted, a sync that
+  found the machine offline. In the week measured those would have been most
+  of the notifications.
+- On macOS it is posted with `osascript`, so it appears under Script Editor's
+  name, and clicking it does not open the page. Elsewhere nothing is posted.
+  `MONOLIT_NOTIFIER`, in the timer's environment, names a program to run
+  instead, with the title, the body and the page's path as arguments.
+- To turn it off:
+
+  ```toml
+  [page]
+  notify = false
+  ```
+
 **Each command says what comes next.** Guidance an agent has to remember goes
 unused; a hint in the output of the command it just ran gets read. So:
 

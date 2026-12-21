@@ -16,6 +16,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::manifest::{SLICES, Workspace};
 use crate::next::{self, Item, Level};
+use crate::notify;
 use crate::report;
 use crate::schedule;
 use crate::snapshot;
@@ -29,6 +30,8 @@ pub const PAGE: &str = ".monolit/page.html";
 pub struct Written {
     pub red: usize,
     pub orange: usize,
+    /// The findings a person would want to hear of: what each is, and its line.
+    lasting: Vec<(String, String)>,
 }
 
 impl Written {
@@ -276,6 +279,11 @@ fn render(ws: &Workspace) -> Result<(String, Written)> {
             .iter()
             .filter(|item| item.level == Level::Orange)
             .count(),
+        lasting: items
+            .iter()
+            .filter(|item| !item.passing)
+            .map(|item| (key(item), item.text.clone()))
+            .collect(),
     };
     let headline = match (written.red, written.orange) {
         (0, 0) => "All clear".to_string(),
@@ -351,6 +359,16 @@ pub fn write(ws: &Workspace) -> Result<Written> {
     Ok(written)
 }
 
+/// What a finding is, apart from its wording, which holds ages and counts that change by the
+/// hour: its level, its kind and the repos it is about. Turning from orange to red is a new one.
+fn key(item: &Item) -> String {
+    let (level, _) = level_class(Some(item.level));
+    format!("{level} {}: {}", item.kind, item.repos.join(" "))
+}
+
+/// The findings the page held when the timer last wrote it, one a line.
+const SEEN: &str = ".monolit/page-findings";
+
 /// What the timer runs: the page, and a word in the usage record for how the workspace stood, so
 /// a week's report says how many runs found it red.
 pub fn timed(ws: &Workspace) -> Result<()> {
@@ -361,7 +379,49 @@ pub fn timed(ws: &Workspace) -> Result<()> {
         _ => "page written: all clear",
     });
     println!("page: {PAGE}: {}", written.summary());
+    notify_of_new(ws, &written);
     Ok(())
+}
+
+/// One notification for whatever the page has gained since the timer last wrote it. A finding
+/// that stands is told once, not at every run; one that goes and comes back is told again.
+fn notify_of_new(ws: &Workspace, written: &Written) {
+    let path = ws.root.join(SEEN);
+    let seen = fs::read_to_string(&path).unwrap_or_default();
+    let seen: BTreeSet<&str> = seen.lines().collect();
+    let new: Vec<&str> = written
+        .lasting
+        .iter()
+        .filter(|(key, _)| !seen.contains(key.as_str()))
+        .map(|(_, text)| text.as_str())
+        .collect();
+    let now: Vec<&str> = written
+        .lasting
+        .iter()
+        .map(|(key, _)| key.as_str())
+        .collect();
+    let _ = fs::write(&path, now.join("\n") + "\n");
+    let Some(first) = new.first() else {
+        return;
+    };
+    if !ws.manifest.page.notify {
+        return;
+    }
+    let folder = ws
+        .root
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let more = match new.len() - 1 {
+        0 => String::new(),
+        more => format!(" And {more} more."),
+    };
+    // A notification shows a few lines at most, and no markup.
+    let line: String = first.replace('`', "").chars().take(220).collect();
+    let body = format!("{line}.{more} `monolit page --open` shows it.").replace('`', "");
+    if notify::post(&format!("monolit: {folder}"), &body, &ws.root.join(PAGE)) {
+        usage::did("notified of something new on the page");
+    }
 }
 
 fn open_in_browser(path: &Path) -> Result<()> {
@@ -509,7 +569,15 @@ mod tests {
 
     #[test]
     fn the_summary_says_the_worst_first() {
-        let said = |red, orange| Written { red, orange }.summary();
+        let said = |red, orange| {
+            let lasting = Vec::new();
+            Written {
+                red,
+                orange,
+                lasting,
+            }
+            .summary()
+        };
         assert_eq!(said(0, 0), "all clear");
         assert_eq!(said(0, 2), "2 worth a look");
         assert_eq!(said(1, 0), "1 to fix now");
