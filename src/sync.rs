@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 
 use crate::check::FILES;
 use crate::git::{self, git, git_ok};
@@ -14,6 +14,7 @@ use crate::hook::quote;
 use crate::ide;
 use crate::manifest::{self, LockEntry, RepoSpec, Workspace};
 use crate::quiet;
+use crate::snapshot;
 use crate::testing;
 use crate::text::{listed, print_table};
 use crate::usage;
@@ -68,11 +69,24 @@ pub fn sync(ws: &Workspace, moves: Moves, only: &[String]) -> Result<bool> {
                 .collect();
             running
                 .into_iter()
-                .map(|thread| thread.join().unwrap_or_else(|_| bail!("the sync crashed")))
+                .map(|thread| {
+                    thread
+                        .join()
+                        .unwrap_or_else(|_| Err(anyhow!("the sync crashed").into()))
+                })
                 .collect::<Vec<_>>()
         }));
     }
 
+    // One repo that cannot be fetched is that repo's trouble. All of them at once is the network,
+    // and is noted once: a laptop that wakes offline would otherwise count every repo as failed.
+    let offline = outcomes.len() > 1
+        && outcomes
+            .iter()
+            .all(|outcome| matches!(outcome, Err(failed) if failed.fetching));
+    if offline {
+        usage::did("offline: no repo could be fetched");
+    }
     let mut rows = Vec::new();
     let mut all_ok = true;
     for ((name, _), outcome) in repos.into_iter().zip(outcomes) {
@@ -81,9 +95,11 @@ pub fn sync(ws: &Workspace, moves: Moves, only: &[String]) -> Result<bool> {
                 rows.push([name.clone(), git::short(&entry.commit).to_string(), summary]);
                 lock.repos.insert(name.clone(), entry);
             }
-            Err(error) => {
+            Err(Failed { error, .. }) => {
                 all_ok = false;
-                usage::did("repo failed to sync");
+                if !offline {
+                    usage::did("repo failed to sync");
+                }
                 rows.push([name.clone(), "-".to_string(), format!("FAILED: {error:#}")]);
             }
         }
@@ -102,12 +118,31 @@ pub fn sync(ws: &Workspace, moves: Moves, only: &[String]) -> Result<bool> {
     if let Some(change) = ide_change {
         println!("{change}");
     }
-    if !all_ok {
+    if offline {
+        println!(
+            "no repo could be fetched, so this machine looks offline; each keeps the commit it was last locked at"
+        );
+    } else if !all_ok {
         println!(
             "a repo that FAILED keeps the commit it was last locked at; `monolit sync <repo>` tries it again"
         );
     }
     Ok(all_ok)
+}
+
+/// Why a repo did not sync, and whether it got no further than its fetch.
+struct Failed {
+    error: anyhow::Error,
+    fetching: bool,
+}
+
+impl From<anyhow::Error> for Failed {
+    fn from(error: anyhow::Error) -> Self {
+        Self {
+            error,
+            fetching: false,
+        }
+    }
 }
 
 /// The upstream commit a clone last fetched, without touching the network.
@@ -225,16 +260,19 @@ fn sync_repo(
     name: &str,
     spec: &RepoSpec,
     moves: Moves,
-) -> Result<(LockEntry, String)> {
+) -> Result<(LockEntry, String), Failed> {
     let root = &ws.root;
     let dir = root.join(name);
     let cloned = !dir.exists();
     if cloned {
         clone(root, name, spec)?;
     } else if git::is_repo(&dir) {
-        git(&dir, &["fetch", "--prune", "--quiet", "origin"])?;
+        git(&dir, &["fetch", "--prune", "--quiet", "origin"]).map_err(|error| Failed {
+            error,
+            fetching: true,
+        })?;
     } else {
-        bail!("{name}/ exists but is not a git repository");
+        return Err(anyhow!("{name}/ exists but is not a git repository").into());
     }
 
     let branch = match &spec.branch {
@@ -260,10 +298,12 @@ fn sync_repo(
     } else {
         let mut summary = update_checkout(&dir, &branch, &upstream, moves.rebase)?;
         let after = AfterMerge {
+            name,
             check: spec.check.as_deref(),
             install: spec.install.as_deref(),
             log: merge_log(ws, name),
             workspace: &ws.root,
+            automatic: moves.automatic,
         };
         if ws.manifest.sync.merge_default
             && let Some(merged) = merge_default_branch(&dir, &branch, &after)?
@@ -365,9 +405,10 @@ fn rebase_onto(dir: &Path, upstream: &str, behind: u32) -> Result<String> {
 }
 
 /// `None` when the tracked branch is the default or already holds all of it. A merge, not a rebase,
-/// as the tracked branch may be pushed. One that conflicts is rolled back, one that fails the check
-/// is taken back where that costs no work done since, and nothing is pushed. Whether the last merge
-/// was refused is kept beside the check's log, for `status` and `next`.
+/// as the tracked branch may be pushed. One that would conflict is not begun, one that fails the
+/// check is taken back where that costs no work done since, and nothing is pushed. A refusal is
+/// kept beside the check's log, for `status`, `next` and the page, and an automatic sync does not
+/// try the same merge again until one of the two branches has moved.
 fn merge_default_branch(dir: &Path, branch: &str, after: &AfterMerge) -> Result<Option<String>> {
     let default = git::default_branch(dir)?;
     if default == branch {
@@ -394,6 +435,34 @@ fn merge_default_branch(dir: &Path, branch: &str, after: &AfterMerge) -> Result<
         )));
     }
     let before = git(dir, &["rev-parse", "HEAD"])?;
+    let theirs = git(dir, &["rev-parse", &upstream])?;
+    let inputs = after.inputs(dir, &before, &theirs)?;
+    if after.automatic
+        && let Some(refusal) = after.refusal()
+        && refusal.inputs.as_deref() == Some(inputs.as_str())
+    {
+        usage::did("default branch not merged: refused before, and nothing has moved");
+        return Ok(Some(format!(
+            "{new} new on {upstream}, not merged: {} at an earlier sync, and neither branch has \
+             moved since; `monolit sync {}` tries it again",
+            refusal.reason, after.name
+        )));
+    }
+    if let Some(trial) = trial_merge(dir, &upstream)? {
+        let mut log = after.open_log()?;
+        writeln!(
+            log,
+            "$ git merge-tree --write-tree --name-only HEAD {upstream}"
+        )?;
+        log.write_all(&trial.output)?;
+        usage::did("default branch not merged: conflict");
+        let reason = format!("conflict in {}", listed(trial.conflicted));
+        after.record_refusal(Kind::Conflict, &reason, &inputs, None)?;
+        return Ok(Some(format!(
+            "{new} new on {upstream}, not merged: {reason}; {}",
+            after.log.display()
+        )));
+    }
     let message = format!("Merge {upstream} into {branch}");
     let merge = git::run(
         dir,
@@ -409,19 +478,17 @@ fn merge_default_branch(dir: &Path, branch: &str, after: &AfterMerge) -> Result<
         if git_ok(dir, &["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]) {
             git(dir, &["merge", "--abort"])?;
         }
-        let reason = if conflicted.is_empty() {
+        let (kind, reason) = if conflicted.is_empty() {
             usage::did("default branch not merged: git refused");
-            "git refused the merge".to_string()
+            (Kind::Git, "git refused the merge".to_string())
         } else {
             usage::did("default branch not merged: conflict");
-            format!(
-                "merging conflicted in {}",
-                listed(conflicted.lines().map(str::to_string))
-            )
+            let files = listed(conflicted.lines().map(str::to_string));
+            (Kind::Conflict, format!("conflict in {files}"))
         };
-        after.record_refusal(&reason)?;
+        after.record_refusal(kind, &reason, &inputs, None)?;
         return Ok(Some(format!(
-            "{new} new on {upstream}; {reason}, so it was rolled back; {}",
+            "{new} new on {upstream}, not merged: {reason}, so it was rolled back; {}",
             after.log.display()
         )));
     }
@@ -470,7 +537,18 @@ fn merge_default_branch(dir: &Path, branch: &str, after: &AfterMerge) -> Result<
         "the check" => "default branch not merged: the check failed",
         _ => "default branch not merged: the install failed",
     });
-    after.record_refusal(&format!("{failed} failed after the merge"))?;
+    let no_install = (after.install.is_none() && !dependencies.is_empty()).then(|| {
+        format!(
+            "it changed {}, and the repo has no `install` to run before its check",
+            listed(dependencies)
+        )
+    });
+    after.record_refusal(
+        Kind::Check,
+        &format!("{failed} failed after the merge"),
+        &inputs,
+        no_install.as_deref(),
+    )?;
     let mut summary = match undo_merge(dir, branch, &before, &merged) {
         None => {
             if let Some(install) = install {
@@ -487,13 +565,50 @@ fn merge_default_branch(dir: &Path, branch: &str, after: &AfterMerge) -> Result<
             git::short(&before)
         ),
     };
-    if after.install.is_none() && !dependencies.is_empty() {
-        summary.push_str(&format!(
-            "; it changed {}, and the repo has no `install` to run before its check",
-            listed(dependencies)
-        ));
+    if let Some(no_install) = no_install {
+        summary.push_str(&format!("; {no_install}"));
     }
     Ok(Some(format!("{summary}; {}", after.log.display())))
+}
+
+/// What a merge of `upstream` into HEAD would conflict in, found without touching the checkout or
+/// the index. `None` when it would merge cleanly, and when git cannot say: `merge-tree
+/// --write-tree` came with git 2.38, and an older git is left to find out by merging.
+fn trial_merge(dir: &Path, upstream: &str) -> Result<Option<Trial>> {
+    let merge = git::run(
+        dir,
+        &[
+            "merge-tree",
+            "--write-tree",
+            "--name-only",
+            "HEAD",
+            upstream,
+        ],
+    )?;
+    // 0 is a clean merge and 1 a conflict; anything else is git failing to answer.
+    if merge.status.code() != Some(1) {
+        return Ok(None);
+    }
+    // The merged tree's name, the conflicted files one a line, a blank line, then git's messages.
+    let text = String::from_utf8_lossy(&merge.stdout);
+    let conflicted: Vec<String> = text
+        .lines()
+        .skip(1)
+        .take_while(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect();
+    if conflicted.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(Trial {
+        conflicted,
+        output: merge.stdout,
+    }))
+}
+
+struct Trial {
+    conflicted: Vec<String>,
+    output: Vec<u8>,
 }
 
 /// Files whose change means the installed dependencies no longer match the code. Lockfiles, and the
@@ -575,20 +690,109 @@ fn merge_log(ws: &Workspace, name: &str) -> PathBuf {
     ws.root.join(MERGE_LOGS).join(format!("{name}.log"))
 }
 
-/// Why the last merge of the default branch into `name` was refused, and its log relative to the
-/// workspace, until a merge goes through.
-pub fn merge_refused(ws: &Workspace, name: &str) -> Option<(String, PathBuf)> {
+/// What stopped a merge of the default branch.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    /// The two branches changed the same lines: only a person can settle it.
+    Conflict,
+    /// Git would not begin, as with an untracked file in the way.
+    Git,
+    /// The repo's `install` or `check` failed on the merged code.
+    Check,
+}
+
+impl Kind {
+    const ALL: [(Kind, &str); 3] = [
+        (Kind::Conflict, "conflict"),
+        (Kind::Git, "git"),
+        (Kind::Check, "check"),
+    ];
+}
+
+/// A merge of the default branch that sync refused, kept until one goes through.
+pub struct Refusal {
+    pub reason: String,
+    pub kind: Kind,
+    /// When this branch's merge was first refused, in seconds since 1970. `None` in a record
+    /// written before monolit kept it.
+    pub since: Option<u64>,
+    /// What would let the merge through that the reason does not say.
+    pub hint: Option<String>,
+    /// The refused merge's output, relative to the workspace.
+    pub log: PathBuf,
+    /// The two commits and the commands the refusal was of.
+    inputs: Option<String>,
+}
+
+impl Refusal {
+    /// The record is the reason on its first line, which is all an older monolit wrote, then a
+    /// `key value` line for each thing known besides.
+    fn parse(text: &str, log: PathBuf) -> Option<Self> {
+        let mut lines = text.lines();
+        let reason = lines.next()?.trim().to_string();
+        let fields: Vec<(&str, &str)> = lines.filter_map(|line| line.split_once(' ')).collect();
+        let field = |name: &str| {
+            fields
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.to_string())
+        };
+        let kind = field("kind")
+            .and_then(|word| Kind::ALL.iter().find(|(_, name)| *name == word))
+            .map(|(kind, _)| *kind);
+        Some(Self {
+            // A record with no kind is an older one: its conflicts said so in the reason.
+            kind: kind.unwrap_or(if reason.contains("conflict") {
+                Kind::Conflict
+            } else {
+                Kind::Check
+            }),
+            since: field("since").and_then(|since| since.parse().ok()),
+            hint: field("hint"),
+            inputs: field("inputs"),
+            reason,
+            log,
+        })
+    }
+}
+
+impl Refusal {
+    /// What gets the merge through, for whoever reads of the refusal.
+    pub fn remedy(&self, name: &str, default: &str) -> String {
+        let log = self.log.display();
+        match self.kind {
+            Kind::Conflict => {
+                format!("`git merge origin/{default}` in {name}/ and settle it by hand, once")
+            }
+            Kind::Git => format!("{log} has git's reason"),
+            Kind::Check => {
+                let hint = self
+                    .hint
+                    .as_ref()
+                    .map(|hint| format!("{hint}; "))
+                    .unwrap_or_default();
+                format!("{hint}{log} has the output, and `monolit sync {name}` tries it again")
+            }
+        }
+    }
+}
+
+/// The refusal standing against `name`'s merge of its default branch, if there is one.
+pub fn merge_refused(ws: &Workspace, name: &str) -> Option<Refusal> {
     let log = Path::new(MERGE_LOGS).join(format!("{name}.log"));
-    let reason = fs::read_to_string(ws.root.join(&log).with_extension("refused")).ok()?;
-    Some((reason.trim().to_string(), log))
+    let text = fs::read_to_string(ws.root.join(&log).with_extension("refused")).ok()?;
+    Refusal::parse(&text, log)
 }
 
 /// What runs once the default branch has merged.
 struct AfterMerge<'a> {
+    name: &'a str,
     check: Option<&'a str>,
     install: Option<&'a str>,
     log: PathBuf,
     workspace: &'a Path,
+    /// Whether this sync started by itself, and so leaves alone a merge it has refused before.
+    automatic: bool,
 }
 
 impl AfterMerge<'_> {
@@ -599,13 +803,52 @@ impl AfterMerge<'_> {
         File::create(&self.log).with_context(|| format!("cannot write {}", self.log.display()))
     }
 
-    fn record_refusal(&self, reason: &str) -> Result<()> {
+    fn refusal(&self) -> Option<Refusal> {
+        let text = fs::read_to_string(self.log.with_extension("refused")).ok()?;
+        Refusal::parse(&text, self.log.clone())
+    }
+
+    /// What a refusal is a refusal of: the two commits, and the commands that judged the merge.
+    /// While none of them changes, merging again can only be refused again.
+    fn inputs(&self, dir: &Path, ours: &str, theirs: &str) -> Result<String> {
+        let commands = git::hash(dir, |input| {
+            write!(
+                input,
+                "{}\0{}",
+                self.check.unwrap_or_default(),
+                self.install.unwrap_or_default()
+            )?;
+            Ok(())
+        })?;
+        Ok(format!("{ours} {theirs} {commands}"))
+    }
+
+    /// `since` stays as first written while one refusal follows another, so that it says how long
+    /// the branch has gone without its default branch.
+    fn record_refusal(
+        &self,
+        kind: Kind,
+        reason: &str,
+        inputs: &str,
+        hint: Option<&str>,
+    ) -> Result<()> {
         if let Some(logs) = self.log.parent() {
             fs::create_dir_all(logs)?;
         }
+        let since = self
+            .refusal()
+            .and_then(|earlier| earlier.since)
+            .unwrap_or_else(snapshot::now);
+        let word = Kind::ALL
+            .iter()
+            .find(|(known, _)| *known == kind)
+            .map_or("check", |(_, word)| word);
+        let mut record = format!("{reason}\nkind {word}\nsince {since}\ninputs {inputs}\n");
+        if let Some(hint) = hint {
+            record.push_str(&format!("hint {hint}\n"));
+        }
         let path = self.log.with_extension("refused");
-        fs::write(&path, format!("{reason}\n"))
-            .with_context(|| format!("cannot write {}", path.display()))
+        fs::write(&path, record).with_context(|| format!("cannot write {}", path.display()))
     }
 
     fn clear_refusal(&self) {

@@ -100,12 +100,20 @@ in `monolit.toml`, a repo that works on another branch (its `branch` key) also
 gets its default branch from origin: the local copy is fast-forwarded, then
 merged into the working branch. A merge, not a rebase, because the working
 branch may be pushed. It is skipped while that branch is not checked out or has
-uncommitted changes; a merge that conflicts is rolled back; nothing is pushed.
-When the repo has a `check`, the merge must pass it, run on the files the merge
-changed, or it is rolled back too. Either way the reason is in
-`.monolit/logs/merge-check/<repo>.log`: git's output and the files that
-conflicted, or the check's output. `status` and `next` name the conflicting
-files until a merge goes through; such a merge needs doing by hand once.
+uncommitted changes, and nothing is pushed. A merge that would conflict is not
+begun: the conflict is found with `git merge-tree`, which touches neither the
+checkout nor the index, so nothing is rebuilt or reloaded for a merge that was
+never going to go through. (A git older than 2.38 has no such command; there
+the merge is made and rolled back.) When the repo has a `check`, the merge must
+pass it, run on the files the merge changed, or it is rolled back. Either way
+the reason is in `.monolit/logs/merge-check/<repo>.log`: git's output and the
+files that conflicted, or the check's output.
+
+A refused merge is not tried again by the timer or the session hook until
+something it was a refusal of has changed: the working branch, the default
+branch, or the repo's `check` or `install`. The row then reads `not merged:
+conflict in a.json at an earlier sync, and neither branch has moved since`.
+`monolit sync <repo>`, run by hand, always tries.
 
 A merge that changes a lockfile or a dependency manifest (`uv.lock`,
 `package-lock.json`, `Cargo.lock`, `pyproject.toml` and the like) runs the
@@ -120,8 +128,14 @@ check = "uv run mypy {files}"
 install = "uv sync --all-groups"   # a plain `uv sync` drops dependency groups
 ```
 
-While a merge stays refused, `monolit status` and `monolit next` say so, with
-the log, until one goes through.
+While a merge stays refused, `monolit status` and `monolit next` say so until
+one goes through. `next`, which every session opens on, says since when and
+what settles it:
+
+```
+web: 171 behind origin/main, its merge refused since 2027-01-15 08:00 (conflict in config/base.json): `git merge origin/main` in web/ and settle it by hand, once
+api: 3 behind origin/main, its merge refused since 2027-01-16 10:30 (the check failed after the merge): it changed uv.lock, and the repo has no `install` to run before its check; .monolit/logs/merge-check/api.log has the output, and `monolit sync api` tries it again
+```
 
 Rolling a merge back never costs work done while its check ran. Edits to files
 the merge did not touch stay where they are. If a file the merge changed has
@@ -813,8 +827,11 @@ these hold no value read from a repo.
 `monolit usage --report` puts the last seven days (or `--days N`) into one
 Markdown report: the runs by command and caller, the commands never run, what
 the runs did, the checks and tests that ran with how many failed and their
-median time, and the workspace as it stands (clones and linked worktrees with
-uncommitted changes, snapshots kept, the size of the generated block).
+median time, and the workspace as it stands (clones behind their upstream,
+merges of the default branch refused and for how long, clones and linked
+worktrees with uncommitted changes, snapshots kept, the size of the generated
+block). A run in which no repo could be fetched counts once, as `offline: no
+repo could be fetched`, and not as a failure for each repo.
 
 ```
 ## What the runs did

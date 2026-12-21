@@ -422,6 +422,11 @@ fn sync_reports_a_stale_feature_branch_and_rebases_it_on_request() {
         "1",
         "feature is untouched"
     );
+    let report = monolit(&fixture.ws, &["usage", "--report"]);
+    assert!(
+        report.contains("\n- Clones behind their upstream: 1.\n"),
+        "{report}"
+    );
 
     let output = monolit(&fixture.ws, &["sync", "--rebase"]);
     assert!(
@@ -529,6 +534,30 @@ fn one_unreachable_repo_does_not_block_the_rest() {
         lock.contains(&frontend_before),
         "the failed repo keeps its last known commit"
     );
+    let recorded = usage_lines(&fixture);
+    let did = &recorded.last().unwrap()["did"];
+    assert_eq!(did["repo failed to sync"], 1, "{did}");
+}
+
+#[test]
+fn no_repo_reachable_is_one_run_offline_not_a_failure_for_each() {
+    let fixture = Fixture::synced();
+    fs::rename(&fixture.upstream, fixture.upstream.with_extension("gone")).unwrap();
+
+    let output = monolit_output(&fixture.ws, &["sync"]);
+    assert!(!output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for repo in REPOS {
+        assert!(row(&stdout, repo).contains("FAILED"), "{stdout}");
+    }
+    assert!(
+        stdout.contains("\nno repo could be fetched, so this machine looks offline; "),
+        "{stdout}"
+    );
+    let recorded = usage_lines(&fixture);
+    let did = &recorded.last().unwrap()["did"];
+    assert_eq!(did["offline: no repo could be fetched"], 1, "{did}");
+    assert!(did.get("repo failed to sync").is_none(), "{did}");
 }
 
 #[test]
@@ -4438,19 +4467,18 @@ fn sync_merges_the_default_branch_into_the_working_branch_where_that_is_safe() {
     );
     git(&backend, &["checkout", "--quiet", "--", "README.md"]);
 
-    // A merge that conflicts is rolled back, leaving the branch as it was.
+    // A merge that would conflict is not begun, leaving the branch as it was.
     commit(&backend, "NEWS.md", "ours\n");
     let before = git(&backend, &["rev-parse", "HEAD"]);
-    let output = monolit(&fixture.ws, &["sync", "backend"]);
+    let output = monolit_at(&fixture.ws, 1_800_000_000, &["sync", "backend"]);
     assert!(
-        row(&output, "backend").contains(
-            "1 new on origin/main; merging conflicted in NEWS.md, so it was rolled back; "
-        ),
+        row(&output, "backend").contains("1 new on origin/main, not merged: conflict in NEWS.md; "),
         "{output}"
     );
     assert_eq!(git(&backend, &["rev-parse", "HEAD"]), before);
     assert_eq!(git(&backend, &["status", "--porcelain"]), "");
-    // The log names the files, and `next` says which they are without it.
+    // The log names the files, and `next` says which they are without it, since when, and what
+    // settles it.
     assert!(
         fixture
             .read(".monolit/logs/merge-check/backend.log")
@@ -4459,9 +4487,160 @@ fn sync_merges_the_default_branch_into_the_working_branch_where_that_is_safe() {
     let next = monolit(&fixture.ws, &["next"]);
     assert!(
         next.contains(
-            "backend: 1 behind origin/main; the last sync's merge was refused \
-             (merging conflicted in NEWS.md): .monolit/logs/merge-check/backend.log\n"
+            "backend: 1 behind origin/main, its merge refused since 2027-01-15 08:00 \
+             (conflict in NEWS.md): `git merge origin/main` in backend/ and settle it by hand, \
+             once\n"
         ),
+        "{next}"
+    );
+}
+
+#[test]
+fn a_merge_that_would_conflict_never_touches_the_clone() {
+    let (fixture, backend) = working_on_dev();
+    commit(&backend, "NEWS.md", "ours\n");
+    fixture.push_upstream("backend", "NEWS.md", "theirs\n");
+    let index = fs::read(backend.join(".git/index")).unwrap();
+
+    let output = monolit(&fixture.ws, &["sync", "backend"]);
+    assert!(
+        row(&output, "backend").contains("not merged: conflict in NEWS.md; "),
+        "{output}"
+    );
+    // Git writes ORIG_HEAD as a merge begins, and a merge rewrites the index.
+    assert!(!backend.join(".git/ORIG_HEAD").exists());
+    assert_eq!(fs::read(backend.join(".git/index")).unwrap(), index);
+    assert_eq!(
+        fs::read_to_string(backend.join("NEWS.md")).unwrap(),
+        "ours\n"
+    );
+    let log = fixture.read(".monolit/logs/merge-check/backend.log");
+    assert!(
+        log.starts_with("$ git merge-tree --write-tree --name-only HEAD origin/main\n"),
+        "{log}"
+    );
+    assert!(log.contains("CONFLICT"), "{log}");
+
+    // Settled by hand, the refusal goes.
+    git(&backend, &["merge", "--quiet", "-X", "ours", "origin/main"]);
+    monolit(&fixture.ws, &["sync", "backend"]);
+    assert!(
+        !fixture
+            .ws
+            .join(".monolit/logs/merge-check/backend.refused")
+            .exists()
+    );
+}
+
+#[test]
+fn an_automatic_sync_does_not_try_again_a_merge_it_refused_until_something_moves() {
+    let (fixture, backend) = working_on_dev();
+    // The check counts its runs, then fails.
+    set_repo_line(&fixture, "backend", "check = \"echo ran >> ../ran; false\"");
+    let ran = || fixture.read("ran").lines().count();
+    let start = 1_800_000_000;
+    let timer = |hours: u64| monolit_at(&fixture.ws, start + hours * 3_600, &["schedule", "run"]);
+    let before = git(&backend, &["rev-parse", "HEAD"]);
+    fixture.push_upstream("backend", "NEWS.md", "news\n");
+
+    let first = timer(0);
+    assert!(
+        row(&first, "backend")
+            .contains("merged, but the check failed, so the merge was rolled back; "),
+        "{first}"
+    );
+    assert_eq!(ran(), 1);
+
+    let second = timer(1);
+    assert!(
+        row(&second, "backend").ends_with(
+            "1 new on origin/main, not merged: the check failed after the merge at an earlier \
+             sync, and neither branch has moved since; `monolit sync backend` tries it again"
+        ),
+        "{second}"
+    );
+    assert_eq!(ran(), 1, "the same merge is not made twice");
+    assert_eq!(git(&backend, &["rev-parse", "HEAD"]), before);
+    let recorded = usage_lines(&fixture);
+    let did = &recorded.last().unwrap()["did"];
+    assert_eq!(
+        did["default branch not merged: refused before, and nothing has moved"], 1,
+        "{did}"
+    );
+    // Still refused, and since the first time.
+    let next = monolit(&fixture.ws, &["next"]);
+    assert!(
+        next.contains(
+            "its merge refused since 2027-01-15 08:00 (the check failed after the merge): "
+        ),
+        "{next}"
+    );
+
+    let report = monolit_at(&fixture.ws, start + 3 * 86_400, &["usage", "--report"]);
+    assert!(
+        report.contains(
+            "\n- Merges of the default branch refused: 1; the oldest has stood for 3 days.\n"
+        ),
+        "{report}"
+    );
+
+    // A sync someone runs tries it whatever was refused before.
+    monolit(&fixture.ws, &["sync", "backend"]);
+    assert_eq!(ran(), 2);
+
+    // The default branch moving is a new merge to try, and so is the working branch moving.
+    fixture.push_upstream("backend", "NEWS.md", "more news\n");
+    timer(2);
+    assert_eq!(ran(), 3);
+    timer(3);
+    assert_eq!(ran(), 3);
+    commit(&backend, "WORK.md", "work on dev\n");
+    timer(4);
+    assert_eq!(ran(), 4);
+
+    // So is another check: the refusal was that command's.
+    let manifest = fixture.read("monolit.toml");
+    fs::write(
+        fixture.ws.join("monolit.toml"),
+        manifest.replace("echo ran >> ../ran; false", "true"),
+    )
+    .unwrap();
+    let passed = timer(5);
+    assert!(
+        row(&passed, "backend")
+            .ends_with("merged 2 commit(s) from origin/main, check passed, not pushed"),
+        "{passed}"
+    );
+    assert!(!monolit(&fixture.ws, &["next"]).contains("backend:"));
+}
+
+#[test]
+fn a_conflict_is_looked_for_again_only_when_a_branch_has_moved() {
+    let (fixture, backend) = working_on_dev();
+    commit(&backend, "NEWS.md", "ours\n");
+    fixture.push_upstream("backend", "NEWS.md", "theirs\n");
+    let start = 1_800_000_000;
+    let timer = |hours: u64| monolit_at(&fixture.ws, start + hours * 3_600, &["schedule", "run"]);
+
+    assert!(row(&timer(0), "backend").contains("not merged: conflict in NEWS.md; "),);
+    let again = timer(1);
+    assert!(
+        row(&again, "backend").ends_with(
+            "not merged: conflict in NEWS.md at an earlier sync, and neither branch has moved \
+             since; `monolit sync backend` tries it again"
+        ),
+        "{again}"
+    );
+    fixture.push_upstream("backend", "OTHER.md", "other\n");
+    let moved = timer(2);
+    assert!(
+        row(&moved, "backend").contains("2 new on origin/main, not merged: conflict in NEWS.md; "),
+        "{moved}"
+    );
+    // One refusal after another is one stretch without the default branch.
+    let next = monolit(&fixture.ws, &["next"]);
+    assert!(
+        next.contains("its merge refused since 2027-01-15 08:00 "),
         "{next}"
     );
 }
@@ -4684,8 +4863,9 @@ fn a_merge_that_changes_a_lockfile_installs_before_its_check_and_a_refusal_is_re
     let next = monolit(&fixture.ws, &["next"]);
     assert!(
         next.contains(
-            "backend: 1 behind origin/main; the last sync's merge was refused \
-             (the check failed after the merge): .monolit/logs/merge-check/backend.log\n"
+            "(the check failed after the merge): it changed uv.lock, and the repo has no \
+             `install` to run before its check; .monolit/logs/merge-check/backend.log has the \
+             output, and `monolit sync backend` tries it again\n"
         ),
         "{next}"
     );
@@ -4998,6 +5178,8 @@ Never run: help, init, add, status, next, guard, snapshot list, snapshot show, s
 ## The workspace now
 
 - Repos: 4, of them cloned: 4.
+- Clones behind their upstream: 0.
+- Merges of the default branch refused: 0.
 - Clones with uncommitted changes: 1.
 - Linked worktrees: 0, in 0 repos; made by `feature start`: 0; with uncommitted changes: 0.
 - Snapshots kept: 1.

@@ -17,6 +17,7 @@ use crate::manifest::Workspace;
 use crate::map;
 use crate::snapshot;
 use crate::status;
+use crate::sync;
 use crate::text::counted;
 use crate::timings;
 use crate::usage::{self, CALLERS};
@@ -185,6 +186,8 @@ fn now_section(ws: &Workspace) -> String {
     let (mut worktrees, mut with_worktrees, mut dirty_worktrees) = (0, 0, 0);
     let (mut made, made_in) = (0, fs::canonicalize(ws.root.join(feature::WORKTREES)).ok());
     let mut snapshots = 0;
+    let (mut behind, mut refused, mut refused_since) = (0, 0, None::<u64>);
+    let lock = ws.lock().unwrap_or_default();
     for repo in ws.manifest.repos.keys() {
         let dir = ws.root.join(repo);
         if !git::is_repo(&dir) {
@@ -192,6 +195,19 @@ fn now_section(ws: &Workspace) -> String {
         }
         clones += 1;
         dirty_clones += usize::from(git::is_dirty(&dir).unwrap_or(false));
+        // Against what the last fetch saw: a report fetches nothing.
+        let is_behind = ws
+            .tracked_branch(&lock, repo)
+            .and_then(|branch| git::ahead_behind(&dir, &format!("origin/{branch}")))
+            .is_ok_and(|(_, behind)| behind > 0);
+        behind += usize::from(is_behind);
+        if let Some(refusal) = sync::merge_refused(ws, repo) {
+            refused += 1;
+            refused_since = match (refused_since, refusal.since) {
+                (Some(oldest), Some(since)) => Some(oldest.min(since)),
+                (oldest, since) => oldest.or(since),
+            };
+        }
         let linked = status::extra_worktrees(&dir).unwrap_or_default();
         with_worktrees += usize::from(!linked.is_empty());
         worktrees += linked.len();
@@ -213,9 +229,21 @@ fn now_section(ws: &Workspace) -> String {
         Some(bytes) => format!("{bytes} bytes"),
         None => "none".to_string(),
     };
+    let oldest = match refused_since {
+        Some(since) => format!(
+            "; the oldest has stood for {}",
+            counted(
+                (snapshot::now().saturating_sub(since) / 86_400) as usize,
+                "day"
+            )
+        ),
+        None => String::new(),
+    };
     format!(
         "\n## The workspace now\n\n\
          - Repos: {}, of them cloned: {clones}.\n\
+         - Clones behind their upstream: {behind}.\n\
+         - Merges of the default branch refused: {refused}{oldest}.\n\
          - Clones with uncommitted changes: {dirty_clones}.\n\
          - Linked worktrees: {worktrees}, in {}; made by `feature start`: {made}; with uncommitted changes: {dirty_worktrees}.\n\
          - Snapshots kept: {snapshots}.\n\

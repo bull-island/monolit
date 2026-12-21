@@ -52,6 +52,36 @@ A session doing this keeps to three rules:
   is reported through it either: what a session finds stays in the session, or
   goes where the owner says.
 
+## 2026-12-21: a refused merge is not made again
+
+A week of the record showed one merge of a default branch going through and
+108 refused, most of them the same merge made again every half hour.
+
+### Changed
+
+- **A merge that would conflict is not begun.** With `[sync] merge_default`,
+  the conflict is found by `git merge-tree`, which touches neither the checkout
+  nor the index. Before, the merge was made in the working tree and rolled
+  back. Git older than 2.38 still does that.
+- **An automatic sync does not try a refused merge again** until the working
+  branch, the default branch, or the repo's `check` or `install` has changed.
+  Its row says `at an earlier sync, and neither branch has moved since`.
+  `monolit sync <repo>`, run by hand, always tries.
+- `monolit next`, which each session opens on, says since when a merge has
+  been refused and what settles it: the `git merge` to do by hand for a
+  conflict; the log, the missing `install` and `monolit sync <repo>` for a
+  check that failed. The row of a conflict now reads `not merged: conflict in
+  <files>`.
+- The weekly report's closing section counts the clones behind their upstream
+  and the merges refused, with how long the oldest has stood. A run in which
+  no repo could be fetched is recorded once, as `offline: no repo could be
+  fetched`, where it was a failure for each repo.
+
+### After updating
+
+- Nothing. A refusal recorded by the earlier version is read as it is, and is
+  tried once more before the new rule applies to it.
+
 ## 2026-12-14, late: a feature in worktrees
 
 ### Added

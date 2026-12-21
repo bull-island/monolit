@@ -10,6 +10,7 @@ use crate::check;
 use crate::guard;
 use crate::hold;
 use crate::manifest::{Mode, Workspace};
+use crate::snapshot;
 use crate::status::{self, RepoStatus};
 use crate::text::{counted, counted_as};
 use crate::unit;
@@ -99,11 +100,16 @@ fn everything(ws: &Workspace) -> Result<Vec<String>> {
         let Some((default, behind)) = &status.behind_default else {
             continue;
         };
-        if let Some((reason, log)) = &status.merge_refused {
+        if let Some(refusal) = &status.merge_refused {
+            let since = refusal
+                .since
+                .map(|since| format!(" since {}", snapshot::readable(since)))
+                .unwrap_or_default();
             lines.push(format!(
-                "{}: {behind} behind origin/{default}; the last sync's merge was refused ({reason}): {}",
+                "{}: {behind} behind origin/{default}, its merge refused{since} ({}): {}",
                 status.name,
-                log.display()
+                refusal.reason,
+                refusal.remedy(&status.name, default)
             ));
         } else if *behind >= DRIFT_COMMITS {
             let remedy = if ws.manifest.sync.merge_default {

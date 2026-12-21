@@ -2,7 +2,7 @@
 //! writing anything.
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::Result;
 
@@ -46,8 +46,8 @@ pub struct RepoStatus {
     /// For a working branch other than the remote's default: that default, and how many of its
     /// commits the branch lacks. Its own upstream can be level while this grows for days.
     pub behind_default: Option<(String, u32)>,
-    /// Why the last sync's merge of the default branch was refused, and its log.
-    pub merge_refused: Option<(String, PathBuf)>,
+    /// The refusal standing against a merge of the default branch into the working branch.
+    pub merge_refused: Option<sync::Refusal>,
     pub guarded: usize,
     /// The IDE project at the top level does not list the clone as a git root,
     /// and monolit has not been asked to keep that list.
@@ -71,8 +71,8 @@ impl RepoStatus {
         if let Some((default, behind)) = &self.behind_default {
             parts.push(format!("{behind} behind origin/{default}"));
         }
-        if let Some((reason, _)) = &self.merge_refused {
-            parts.push(format!("last merge refused: {reason}"));
+        if let Some(refusal) = &self.merge_refused {
+            parts.push(format!("last merge refused: {}", refusal.reason));
         }
         if self.dirty {
             parts.push("uncommitted changes".to_string());
@@ -351,11 +351,11 @@ pub fn status(ws: &Workspace, verbose: bool) -> Result<()> {
         );
     }
     for status in &cloned {
-        if let Some((_, log)) = &status.merge_refused {
+        if let Some(refusal) = &status.merge_refused {
             println!(
                 "{}: the refused merge's output is in {}",
                 status.name,
-                log.display()
+                refusal.log.display()
             );
         }
     }
