@@ -66,6 +66,7 @@ Starting from nothing instead: `monolit init`, `monolit add <git-url>` for each 
 | Proving a change | `test` · `check` · `timings` · `hold` · `release` |
 | Nothing lost, nothing leaked | `snapshot` · `guard` |
 | One change, several repos | `feature start` · `feature pr` · `feature status` · `feature finish` |
+| Weeks of work, several repos | `slice new` |
 | A big change before any review | `mode prototype` · `unit start` · `unit done` |
 | Generated files and local builds | `artifact check` · `artifact update` · `link` |
 | Which commands get used | `usage` |

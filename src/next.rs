@@ -12,7 +12,7 @@ use crate::hold;
 use crate::manifest::{Mode, Workspace};
 use crate::snapshot;
 use crate::status::{self, RepoStatus};
-use crate::text::{counted, counted_as};
+use crate::text::{counted, counted_as, names};
 use crate::unit;
 
 /// A working branch this far behind the default branch is drifting: CI on it tests old code.
@@ -20,15 +20,6 @@ const DRIFT_COMMITS: u32 = 5;
 
 /// More than this is a list nobody reads.
 const MAX_LINES: usize = 8;
-
-/// "backend", "backend and frontend", "backend, frontend and web".
-fn names(repos: &[&str]) -> String {
-    match repos {
-        [] => String::new(),
-        [only] => only.to_string(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
-}
 
 fn everything(ws: &Workspace) -> Result<Vec<String>> {
     let repos = status::inspect(ws)?;
@@ -199,12 +190,5 @@ mod tests {
         assert_eq!(many.len(), 8);
         assert_eq!(many[6], "line 7");
         assert_eq!(many[7], "... and 4 more: `monolit status`");
-    }
-
-    #[test]
-    fn repos_are_named_as_a_person_would() {
-        assert_eq!(names(&["a"]), "a");
-        assert_eq!(names(&["a", "b"]), "a and b");
-        assert_eq!(names(&["a", "b", "c"]), "a, b and c");
     }
 }

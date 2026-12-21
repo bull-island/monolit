@@ -52,6 +52,33 @@ A session doing this keeps to three rules:
   is reported through it either: what a session finds stays in the session, or
   goes where the owner says.
 
+## 2026-12-21, later: slices
+
+### Added
+
+- **`monolit slice new <name> <repo>... [--branch B]`** makes `slices/<name>/`
+  beside the clones, with a `README.md` and a `CLAUDE.md` where there is
+  none, and records the slice in `monolit.toml` under `[slices.<name>]`. A
+  folder that is already there is left as it is, so a slice kept by hand is
+  adopted by naming it.
+- **One slice is active**: `slice = "<name>"` under `[workspace]`. The first
+  slice made becomes it. While one is, the generated block carries one more
+  line, which sends an agent to `slices/<name>/CLAUDE.md` before it works on
+  the slice.
+- This is a trial, to be judged on the weekly reports up to 2027-01-31.
+  `OPINIONS.md`, under "Trials", says what would count as it working.
+
+### After updating
+
+- Nothing happens by itself: a workspace has no slice until `slice new` is
+  run or `[slices]` is written.
+- An older monolit refuses a `monolit.toml` that has `[slices]` in it, so
+  update every machine that shares a workspace before declaring one there.
+- Where a workspace already keeps `slices/<name>/` by hand, propose
+  `monolit slice new <name> <repo>...` to the owner, and with it the removal
+  of whatever its own `CLAUDE.md` says outside the generated block about
+  which slice is active. Both change files the owner keeps: their call.
+
 ## 2026-12-21: a refused merge is not made again
 
 A week of the record showed one merge of a default branch going through and

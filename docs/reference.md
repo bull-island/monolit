@@ -79,6 +79,7 @@ ripgrep-based tools (Claude Code's Grep included) still search them.
 | `feature pr <name> [--ready] [--force] [--title T]` | Push, and open a linked pull request per repo. |
 | `feature status [name]` | Commits, push state and each pull request's stage. |
 | `feature finish <name>` | Delete the branch, and the worktree `feature start` made for it, wherever its pull request merged. |
+| `slice new <name> <repo>... [--branch B]` | Make `slices/<name>/` for a piece of work that cuts through those repos, and record it in `monolit.toml`. |
 
 ## Sync
 
@@ -692,6 +693,46 @@ worktrees/orders-v2/frontend    # branch orders-v2, a worktree of frontend/
   repo is in the feature too.
 - Snapshots and units read the clones, not worktrees.
 
+## Slices: work that runs for weeks across repos
+
+A slice is a piece of work that cuts through several repos and lasts longer
+than one change: a product area being built, a migration. Its notes, scripts
+and decisions belong to none of the repos, so they get a folder of their own
+beside the clones, in the top-level repo:
+
+```sh
+monolit slice new checkout backend frontend --branch checkout/dev
+```
+
+```
+added slice checkout; wrote README.md and CLAUDE.md in slices/checkout/
+checkout is the active slice: the map points agents at slices/checkout/CLAUDE.md
+```
+
+```toml
+[slices.checkout]
+repos = ["backend", "frontend"]
+branch = "checkout/dev"     # optional: the branch its work is on in those repos
+
+[workspace]
+slice = "checkout"          # the one being worked on
+```
+
+- **The folder is the owner's.** `slice new` writes a `README.md` and a
+  `CLAUDE.md` there, a few lines each, and only where there is none. A folder
+  that already exists is left as it is, so a slice kept by hand is adopted by
+  naming it. What else goes in it is not monolit's business.
+- **One slice is active.** The first one made is; a later one is not, until
+  `slice` under `[workspace]` names it and `monolit map` runs. While a slice
+  is active the generated block carries one more line, which sends an agent to
+  the slice's `CLAUDE.md` before it works on it. That file is not loaded into
+  every turn; the line is.
+- **A slice is not a feature.** A feature is one change, a branch in each repo
+  and a pull request for each. A slice is where a run of such changes is
+  planned and written down. Nothing in `feature` reads `[slices]`.
+- Nothing is written into a managed repo: the folder and the entry are in the
+  top-level repo.
+
 ## The map
 
 Every sync writes two layers, so an agent pays only for what it needs:
@@ -700,7 +741,8 @@ Every sync writes two layers, so an agent pays only for what it needs:
    how the repos connect, a line per repo that keeps architecture decision
    records, and four lines, each tied to the moment it applies
    (before creating a branch, before ending a turn, before starting an agent,
-   after adding a repo). Always in context, so it is kept small: how to build
+   after adding a repo), with a fifth while a slice is active (before any work
+   on it). Always in context, so it is kept small: how to build
    and test a repo is in its repo map, and the rest is in `monolit --help`.
    Text outside the generated block is left alone.
 2. **Repo maps** in `.claude/rules/monolit-<repo>.md`, loaded only when the

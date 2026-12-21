@@ -43,7 +43,21 @@ pub struct Manifest {
     pub workspace: WorkspaceSpec,
     #[serde(default)]
     pub sync: SyncSpec,
+    #[serde(default)]
+    pub slices: BTreeMap<String, SliceSpec>,
 }
+
+/// A piece of work that cuts through several repos, with a folder of its own, `slices/<name>/`,
+/// beside the clones.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SliceSpec {
+    pub repos: Vec<String>,
+    /// The branch the slice's work is on in those repos, where they share one.
+    pub branch: Option<String>,
+}
+
+pub const SLICES: &str = "slices";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -72,6 +86,8 @@ impl Default for SyncSpec {
 pub struct WorkspaceSpec {
     #[serde(default)]
     pub mode: Mode,
+    /// The slice being worked on, one of `[slices]`.
+    pub slice: Option<String>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Deserialize)]
@@ -320,15 +336,42 @@ impl Workspace {
         let manifest: Manifest =
             toml::from_str(&text).with_context(|| format!("invalid {}", path.display()))?;
         for name in manifest.repos.keys() {
-            validate_name(name)?;
+            validate_name("repo", name)?;
         }
         for artifact in &manifest.artifacts {
             artifact.validate(&manifest)?;
+        }
+        for (name, slice) in &manifest.slices {
+            validate_name("slice", name)?;
+            if let Some(repo) = slice
+                .repos
+                .iter()
+                .find(|repo| !manifest.repos.contains_key(*repo))
+            {
+                bail!("slice {name}: {repo} is not a repo in this workspace");
+            }
+        }
+        if let Some(active) = &manifest.workspace.slice
+            && !manifest.slices.contains_key(active)
+        {
+            bail!(
+                "`slice = {}` under `[workspace]` in {MANIFEST} names no `[slices.{active}]`",
+                toml_string(active)
+            );
         }
         Ok(Self {
             root: root.to_path_buf(),
             manifest,
         })
+    }
+
+    /// The slice being worked on, if the workspace names one.
+    pub fn active_slice(&self) -> Option<(&str, &SliceSpec)> {
+        let (name, slice) = self
+            .manifest
+            .slices
+            .get_key_value(self.manifest.workspace.slice.as_ref()?)?;
+        Some((name, slice))
     }
 
     pub fn require(&self, repo: &str) -> Result<()> {
@@ -375,7 +418,7 @@ impl Workspace {
             Some(name) => name.to_string(),
             None => name_from_url(url)?,
         };
-        validate_name(&name)?;
+        validate_name("repo", &name)?;
         if self.manifest.repos.contains_key(&name) {
             bail!("{name} is already in {MANIFEST}");
         }
@@ -416,13 +459,41 @@ pub fn set_repo_key(root: &Path, repo: &str, key: &str, value: &str) -> Result<(
     fs::write(&path, updated).with_context(|| format!("cannot write {}", path.display()))
 }
 
-/// Write the mode into the manifest as text: over the line that sets it now,
-/// else into the `[workspace]` section, else in a new one at the end.
 pub fn set_mode(root: &Path, mode: Mode) -> Result<()> {
+    set_workspace_key(root, "mode", mode.name())
+}
+
+pub fn set_active_slice(root: &Path, name: &str) -> Result<()> {
+    set_workspace_key(root, "slice", name)
+}
+
+/// Appended as text, like a repo, so the rest of the file stays as its owner wrote it.
+pub fn append_slice(root: &Path, name: &str, repos: &[String], branch: Option<&str>) -> Result<()> {
+    let path = root.join(MANIFEST);
+    let mut text =
+        fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    let repos: Vec<String> = repos.iter().map(|repo| toml_string(repo)).collect();
+    text.push_str(&format!(
+        "\n[slices.{}]\nrepos = [{}]\n",
+        table_key(name),
+        repos.join(", ")
+    ));
+    if let Some(branch) = branch {
+        text.push_str(&format!("branch = {}\n", toml_string(branch)));
+    }
+    fs::write(&path, text).with_context(|| format!("cannot write {}", path.display()))
+}
+
+/// Write a key of `[workspace]` into the manifest as text: over the line that sets it now, else
+/// into the section, else in a new one at the end.
+fn set_workspace_key(root: &Path, key: &str, value: &str) -> Result<()> {
     let path = root.join(MANIFEST);
     let text =
         fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
-    let setting = format!("mode = {}", toml_string(mode.name()));
+    let setting = format!("{key} = {}", toml_string(value));
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
     let header = lines.iter().position(|line| line.trim() == "[workspace]");
     match header {
@@ -433,7 +504,7 @@ pub fn set_mode(root: &Path, mode: Mode) -> Result<()> {
                 .map_or(lines.len(), |offset| header + 1 + offset);
             let current = lines[header + 1..end].iter().position(|line| {
                 line.trim_start()
-                    .strip_prefix("mode")
+                    .strip_prefix(key)
                     .is_some_and(|rest| rest.trim_start().starts_with('='))
             });
             match current {
@@ -491,7 +562,7 @@ fn existing_clones(root: &Path) -> Result<Vec<String>> {
         .filter_map(|entry| entry.ok())
         .filter(|entry| git::is_repo(&entry.path()))
         .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| validate_name(name).is_ok())
+        .filter(|name| validate_name("repo", name).is_ok())
         .collect();
     names.sort();
     Ok(names)
@@ -505,19 +576,27 @@ fn append_repo(root: &Path, name: &str, url: &str, branch: Option<&str>) -> Resu
     if !text.ends_with('\n') {
         text.push('\n');
     }
-    let bare_key = name
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
-    let key = if bare_key {
-        name.to_string()
-    } else {
-        toml_string(name)
-    };
-    text.push_str(&format!("\n[repos.{key}]\nurl = {}\n", toml_string(url)));
+    text.push_str(&format!(
+        "\n[repos.{}]\nurl = {}\n",
+        table_key(name),
+        toml_string(url)
+    ));
     if let Some(branch) = branch {
         text.push_str(&format!("branch = {}\n", toml_string(branch)));
     }
     fs::write(&path, text).with_context(|| format!("cannot write {}", path.display()))
+}
+
+/// A name as a key in a table's header: bare where TOML allows, quoted otherwise (`my.repo`).
+fn table_key(name: &str) -> String {
+    let bare = name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+    if bare {
+        name.to_string()
+    } else {
+        toml_string(name)
+    }
 }
 
 pub fn toml_string(value: &str) -> String {
@@ -562,15 +641,16 @@ fn name_from_url(url: &str) -> Result<String> {
     }
 }
 
-/// A repo name doubles as a directory name, so it must be a single safe path component.
-fn validate_name(name: &str) -> Result<()> {
+/// A repo name doubles as a directory name, so it must be a single safe path component. So does a
+/// slice's.
+pub fn validate_name(what: &str, name: &str) -> Result<()> {
     let safe = !name.is_empty()
         && !name.starts_with(['.', '-'])
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
     if !safe {
-        bail!("invalid repo name {name:?}: use letters, digits, '-', '_' and '.'");
+        bail!("invalid {what} name {name:?}: use letters, digits, '-', '_' and '.'");
     }
     Ok(())
 }
@@ -595,8 +675,8 @@ mod tests {
     #[test]
     fn rejects_names_that_escape_the_workspace() {
         for name in ["", "..", ".hidden", "a/b", "-flag", "with space"] {
-            assert!(validate_name(name).is_err(), "{name:?}");
+            assert!(validate_name("repo", name).is_err(), "{name:?}");
         }
-        assert!(validate_name("my-repo_2.0").is_ok());
+        assert!(validate_name("repo", "my-repo_2.0").is_ok());
     }
 }

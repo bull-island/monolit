@@ -15,9 +15,9 @@ use crate::detect::{self, RepoInfo};
 use crate::feature;
 use crate::git::{self, Tree};
 use crate::links::{self, Packages};
-use crate::manifest::{Lock, LockEntry, Mode, RepoSpec, Workspace};
+use crate::manifest::{Lock, LockEntry, Mode, RepoSpec, SLICES, Workspace};
 use crate::status;
-use crate::text::counted;
+use crate::text::{counted, names};
 
 /// Bump when what is read from a decision record changes, so lists written by older versions are
 /// discarded.
@@ -97,6 +97,7 @@ pub fn map(ws: &Workspace) -> Result<()> {
         &links::describe_all(&links, artifacts),
         &decisions,
         ws.manifest.workspace.mode,
+        &slice_line(ws),
     )?;
     println!("map: {}", counted(rows.len(), "repo"));
     Ok(())
@@ -297,6 +298,25 @@ fn index_row(name: &str, info: &RepoInfo) -> String {
     )
 }
 
+/// The block's one line on the slice being worked on: which repos it is in, and where what an
+/// agent must know about it is written. Empty while no slice is active.
+fn slice_line(ws: &Workspace) -> String {
+    let Some((name, slice)) = ws.active_slice() else {
+        return String::new();
+    };
+    let repos: Vec<&str> = slice.repos.iter().map(String::as_str).collect();
+    let branch = slice
+        .branch
+        .as_ref()
+        .map(|branch| format!(", on `{branch}`"))
+        .unwrap_or_default();
+    format!(
+        "- Before any work on the active slice, `{name}` ({}{branch}): read \
+         `{SLICES}/{name}/CLAUDE.md`.\n",
+        names(&repos)
+    )
+}
+
 /// Replaces the previous block and leaves everything the user wrote around it untouched.
 fn write_index(
     root: &Path,
@@ -304,6 +324,7 @@ fn write_index(
     connections: &[String],
     decisions: &[String],
     mode: Mode,
+    slice: &str,
 ) -> Result<()> {
     let connections = bulleted(
         "How the repos connect (a change on one side can require a change on the other):",
@@ -315,7 +336,8 @@ fn write_index(
     );
     // Text here sits in an agent's context on every turn, so there is little of
     // it: the table, the connections, and four lines, each tied to the moment
-    // it applies. Everything else is in `monolit --help`.
+    // it applies, with a fifth while a slice is active. Everything else is in
+    // `monolit --help`.
     let block = format!(
         "{INDEX_START}\n\
          ## Workspace map\n\n\
@@ -325,7 +347,7 @@ fn write_index(
          | Repo | Stack | What it is |\n\
          |---|---|---|\n\
          {}\n\n\
-         {connections}{decisions}\
+         {connections}{decisions}{slice}\
          - Before creating a branch or worktree: this workspace is in {} mode: {}.\n\
          - Before ending a turn that changed code: run `monolit check`, then `monolit test`; \
          they run only what the change reaches and skip what already passed. They cover each \

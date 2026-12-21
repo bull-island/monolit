@@ -23,6 +23,7 @@ mod next;
 mod quiet;
 mod report;
 mod schedule;
+mod slice;
 mod snapshot;
 mod status;
 mod suggest;
@@ -60,6 +61,9 @@ When to reach for what:
   monolit feature start <name> <repo>... --worktree
                             before a change that spans repos: a branch of that name in each, in
                             worktrees/<name>/<repo>, with the clones left on the branch they track
+  monolit slice new <name> <repo>...
+                            before a piece of work that will run for weeks across repos: a folder
+                            for its notes and scripts, slices/<name>/, which the map points to
 
 Each repo's stack, commands and connections are in .claude/rules/monolit-<repo>.md, which
 loads by itself when you work on that repo's files.";
@@ -153,6 +157,11 @@ enum Command {
     Feature {
         #[command(subcommand)]
         command: FeatureCommand,
+    },
+    /// Pieces of work that cut through several repos, each with a folder of its own
+    Slice {
+        #[command(subcommand)]
+        command: SliceCommand,
     },
     /// Show which repos depend on which, and how far each git pin has fallen behind
     Deps {
@@ -336,6 +345,21 @@ enum ArtifactCommand {
         /// Run every `after` command, also for copies that were already in step
         #[arg(long)]
         force: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum SliceCommand {
+    /// Make slices/<name>/ with a README.md and a CLAUDE.md, and record the slice in monolit.toml
+    New {
+        /// Name of the slice, used as its folder's name
+        name: String,
+        /// Repos the slice's work is in
+        #[arg(required = true)]
+        repos: Vec<String>,
+        /// The branch that work is on in those repos, where they share one
+        #[arg(long)]
+        branch: Option<String>,
     },
 }
 
@@ -585,6 +609,14 @@ fn run(command: Command) -> Result<ExitCode> {
         Command::Map => map::map(&Workspace::discover()?)?,
         Command::Adrs { repos } => map::adrs(&Workspace::discover()?, &repos)?,
         Command::Feature { command } => run_feature(&Workspace::discover()?, command)?,
+        Command::Slice {
+            command:
+                SliceCommand::New {
+                    name,
+                    repos,
+                    branch,
+                },
+        } => slice::new(&Workspace::discover()?, &name, &repos, branch.as_deref())?,
         Command::Deps { suggest: true } => suggest::suggest(&Workspace::discover()?)?,
         Command::Deps { suggest: false } => links::deps(&Workspace::discover()?)?,
         Command::Link => links::link(&Workspace::discover()?)?,

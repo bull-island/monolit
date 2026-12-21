@@ -2162,6 +2162,137 @@ fn the_generated_block_is_the_table_the_connections_and_four_lines() {
 }
 
 #[test]
+fn a_slice_gets_a_folder_an_entry_and_one_line_in_the_block() {
+    let fixture = Fixture::synced();
+    let before = fixture.read("CLAUDE.md");
+
+    let output = monolit(
+        &fixture.ws,
+        &[
+            "slice",
+            "new",
+            "checkout",
+            "backend",
+            "frontend",
+            "--branch",
+            "checkout/dev",
+        ],
+    );
+    assert_eq!(
+        output,
+        "added slice checkout; wrote README.md and CLAUDE.md in slices/checkout/\n\
+         checkout is the active slice: the map points agents at slices/checkout/CLAUDE.md\n\
+         map: 4 repos\n"
+    );
+    assert_eq!(
+        fixture.read("slices/checkout/README.md"),
+        "# checkout\n\nWhat this slice is, what to read first, where the work stands and how to \
+         run it.\n\nRepos: backend and frontend.\n"
+    );
+    assert!(
+        fixture
+            .read("slices/checkout/CLAUDE.md")
+            .starts_with("# checkout\n\n")
+    );
+    let manifest = fixture.read("monolit.toml");
+    assert!(
+        manifest.ends_with(
+            "\n[slices.checkout]\nrepos = [\"backend\", \"frontend\"]\nbranch = \"checkout/dev\"\n\
+             \n[workspace]\nslice = \"checkout\"\n"
+        ),
+        "{manifest}"
+    );
+
+    // One line more in what every turn reads, placed before the four, and nothing else changed.
+    let block = fixture.read("CLAUDE.md");
+    let line = "- Before any work on the active slice, `checkout` (backend and frontend, on \
+                `checkout/dev`): read `slices/checkout/CLAUDE.md`.\n";
+    assert_eq!(block.replace(line, ""), before, "{block}");
+    assert!(
+        block.contains(&format!("{line}- Before creating a branch or worktree: ")),
+        "{block}"
+    );
+    assert!(block.len() < 1_850, "the block is {} bytes", block.len());
+
+    // A second slice does not take over, and a folder that is already there is its owner's.
+    fs::create_dir_all(fixture.ws.join("slices/search")).unwrap();
+    fs::write(fixture.ws.join("slices/search/README.md"), "mine\n").unwrap();
+    let output = monolit(&fixture.ws, &["slice", "new", "search", "shared-lib"]);
+    assert_eq!(
+        output,
+        "added slice search; wrote CLAUDE.md in slices/search/\n\
+         the active slice stays checkout; `slice = \"search\"` under `[workspace]` in \
+         monolit.toml switches, then `monolit map`\n\
+         map: 4 repos\n"
+    );
+    assert_eq!(fixture.read("slices/search/README.md"), "mine\n");
+    assert_eq!(fixture.read("CLAUDE.md"), block);
+
+    // Switching is one line in the manifest.
+    let manifest = fixture.read("monolit.toml");
+    fs::write(
+        fixture.ws.join("monolit.toml"),
+        manifest.replace("slice = \"checkout\"", "slice = \"search\""),
+    )
+    .unwrap();
+    monolit(&fixture.ws, &["map"]);
+    assert!(fixture.read("CLAUDE.md").contains(
+        "- Before any work on the active slice, `search` (shared-lib): read \
+             `slices/search/CLAUDE.md`.\n"
+    ),);
+
+    for (args, reason) in [
+        (
+            vec!["slice", "new", "search", "backend"],
+            "search is already a slice in monolit.toml",
+        ),
+        (
+            vec!["slice", "new", "billing", "nowhere"],
+            "nowhere is not a repo in this workspace",
+        ),
+        (
+            vec!["slice", "new", "../out", "backend"],
+            "invalid slice name \"../out\"",
+        ),
+    ] {
+        let refused = monolit_output(&fixture.ws, &args);
+        assert!(!refused.status.success(), "{args:?}");
+        assert!(
+            stderr_of(&refused).contains(reason),
+            "{}",
+            stderr_of(&refused)
+        );
+    }
+    assert!(!fixture.ws.join("slices/billing").exists());
+
+    // A manifest that names a slice it does not have, or a slice in a repo it does not have, is
+    // refused as it is read.
+    let manifest = fixture.read("monolit.toml");
+    fs::write(
+        fixture.ws.join("monolit.toml"),
+        manifest.replace("slice = \"search\"", "slice = \"gone\""),
+    )
+    .unwrap();
+    let refused = monolit_output(&fixture.ws, &["status"]);
+    assert!(
+        stderr_of(&refused).contains("names no `[slices.gone]`"),
+        "{}",
+        stderr_of(&refused)
+    );
+    fs::write(
+        fixture.ws.join("monolit.toml"),
+        manifest.replace("repos = [\"shared-lib\"]", "repos = [\"left\"]"),
+    )
+    .unwrap();
+    let refused = monolit_output(&fixture.ws, &["status"]);
+    assert!(
+        stderr_of(&refused).contains("slice search: left is not a repo in this workspace"),
+        "{}",
+        stderr_of(&refused)
+    );
+}
+
+#[test]
 fn next_says_what_to_do_most_urgent_first_and_nothing_when_all_is_well() {
     let fixture = Fixture::synced();
     let now = 1_800_000_000;
@@ -5188,7 +5319,7 @@ Counts only. No repo's name, branch, path or typed word is in this report; repos
 | `snapshot` | 1 | - | - | - | - | 0 | 0 |
 | `sync` | 1 | - | - | - | - | 0 | 0 |
 
-Never run: help, init, add, status, next, guard, snapshot list, snapshot show, snapshot restore, mode, unit start, unit done, unit list, unit log, schedule install, schedule remove, schedule status, hook install, hook remove, map, adrs, feature start, feature pr, feature status, feature finish, deps, link, unlink, test, check, hold, release, timings, artifact check, artifact update, usage.
+Never run: help, init, add, status, next, guard, snapshot list, snapshot show, snapshot restore, mode, unit start, unit done, unit list, unit log, schedule install, schedule remove, schedule status, hook install, hook remove, map, adrs, feature start, feature pr, feature status, feature finish, slice new, deps, link, unlink, test, check, hold, release, timings, artifact check, artifact update, usage.
 
 ## What the runs did
 

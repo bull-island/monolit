@@ -32,6 +32,15 @@ pub fn counted_as(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
+/// "backend", "backend and frontend", "backend, frontend and web".
+pub fn names(repos: &[&str]) -> String {
+    match repos {
+        [] => String::new(),
+        [only] => only.to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
 const SHOWN: usize = 3;
 
 /// The first few of `items`, and how many more there are.
@@ -53,6 +62,13 @@ mod tests {
         assert_eq!(counted(1, "file"), "1 file");
         assert_eq!(counted(0, "file"), "0 files");
         assert_eq!(counted_as(2, "branch", "branches"), "2 branches");
+    }
+
+    #[test]
+    fn repos_are_named_as_a_person_would() {
+        assert_eq!(names(&["a"]), "a");
+        assert_eq!(names(&["a", "b"]), "a and b");
+        assert_eq!(names(&["a", "b", "c"]), "a, b and c");
     }
 
     #[test]

@@ -245,6 +245,15 @@ working is written here before it is built, and the weekly report
   least twice, with `feature pr` run for one of them. It has not if worktrees
   are still made by hand and `feature start` stays at zero: then `feature`
   is removed, as the lookups were.
+- **Slices** (2026-12-21, to be judged on the reports up to 2027-01-31). The
+  workspace this is measured in keeps a `slices/` folder by hand, and a
+  section of its own `CLAUDE.md` that says what a slice is and which one is
+  active. `slice new` and `[slices]` make that a thing monolit knows: the
+  generated block names the active slice in one line. It has worked if that
+  hand-written section can be deleted and a second slice is declared this
+  way. It has not if the entry is written once and nothing reads it: then
+  the line costs every turn its bytes for nothing, and it goes. The report
+  cannot say whether an agent read the slice's `CLAUDE.md`; the owner can.
 
 ## What already exists
 

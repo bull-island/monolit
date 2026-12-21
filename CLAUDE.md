@@ -43,6 +43,7 @@ If `cargo` is not found, run `source "$HOME/.cargo/env"` first.
 - `src/detect.rs`, `src/map.rs`, `src/adr.rs` the map: each repo's stack and commands, the generated block and rule files, and the decision records `adrs` lists
 - `src/suggest.rs` `deps --suggest`: dependency clean-ups worth proposing
 - `src/forge.rs`, `src/feature.rs` pull requests through `gh`, and `feature ...`
+- `src/slice.rs` `slice new`: a folder and a manifest entry for work that cuts through several repos
 - `src/testing.rs` `test`: which repos a local change reaches, and running their tests; the runner `check` shares
 - `src/check.rs`, `src/timings.rs` `check` (also in the background) and `timings`
 - `src/usage.rs` `usage`: the record of which commands are run, by whom, and what each did; `main` writes a line per run
@@ -82,8 +83,8 @@ If `cargo` is not found, run `source "$HOME/.cargo/env"` first.
 - Comments say what the code cannot: a reason, a hazard, a format, a unit. One
   that restates a name or the code below it is left out.
 - The generated `CLAUDE.md` block is in every turn's context. It holds the table
-  (repo, stack, what it is), the connections and four lines; a test caps its
-  size. Put new guidance in a command's own output or in `monolit --help`
+  (repo, stack, what it is), the connections and four lines, with a fifth
+  while a slice is active; tests cap its size. Put new guidance in a command's own output or in `monolit --help`
   (`WHEN_TO_USE` in `src/main.rs`), not there. A repo's build and test commands
   go in its rule file, which loads when work starts in that repo.
 - People's names do not go into git history. Nothing monolit generates may
