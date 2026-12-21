@@ -1,7 +1,7 @@
 //! `monolit next`: what to do now, most urgent first.
 //!
 //! It prints nothing when all is well, so it can run at the start of every session without adding
-//! standing text.
+//! standing text. The page shows the same findings, each beside the repo it is about.
 
 use anyhow::Result;
 
@@ -12,6 +12,7 @@ use crate::hold;
 use crate::manifest::{Mode, Workspace};
 use crate::snapshot;
 use crate::status::{self, RepoStatus};
+use crate::sync;
 use crate::text::{counted, counted_as, names};
 use crate::unit;
 
@@ -21,14 +22,50 @@ const DRIFT_COMMITS: u32 = 5;
 /// More than this is a list nobody reads.
 const MAX_LINES: usize = 8;
 
-fn everything(ws: &Workspace) -> Result<Vec<String>> {
+/// How much a finding matters to someone glancing at the page.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    /// Worth a look when there is a moment.
+    Orange,
+    /// Stays wrong until someone acts: a merge refused, a sync that failed.
+    Red,
+}
+
+/// One thing that needs attention: the line `next` prints, and what the page needs besides.
+pub struct Item {
+    pub level: Level,
+    /// A fixed word for the kind of finding, which with the repos says whether it is new.
+    pub kind: &'static str,
+    /// The repos it is about; none for one about the workspace.
+    pub repos: Vec<String>,
+    pub text: String,
+}
+
+impl Item {
+    fn new(kind: &'static str, repos: &[&str], text: String) -> Self {
+        Self {
+            level: Level::Orange,
+            kind,
+            repos: repos.iter().map(|repo| repo.to_string()).collect(),
+            text,
+        }
+    }
+
+    fn red(mut self) -> Self {
+        self.level = Level::Red;
+        self
+    }
+}
+
+/// Everything that needs attention, most urgent first.
+pub fn items(ws: &Workspace) -> Result<Vec<Item>> {
     let repos = status::inspect(ws)?;
     let cloned: Vec<&RepoStatus> = repos
         .iter()
         .filter_map(|(_, status)| status.as_ref())
         .collect();
     let prototype = ws.manifest.workspace.mode == Mode::Prototype;
-    let mut lines = Vec::new();
+    let mut items = Vec::new();
 
     // Words that would leak into a shared repo: wrong the moment they are committed.
     let guarded: Vec<&str> = cloned
@@ -38,14 +75,26 @@ fn everything(ws: &Workspace) -> Result<Vec<String>> {
         .collect();
     if !guarded.is_empty() {
         let count = cloned.iter().map(|status| status.guarded).sum();
-        lines.push(format!(
-            "{} in what {} would gain: `monolit guard` lists them, to take out before committing",
-            guard::counted(count),
-            names(&guarded)
+        items.push(Item::new(
+            "guarded words",
+            &guarded,
+            format!(
+                "{} in what {} would gain: `monolit guard` lists them, to take out before committing",
+                guard::counted(count),
+                names(&guarded)
+            ),
         ));
     }
-    lines.extend(check::background_lines(ws));
-    lines.extend(hold::lines(ws));
+    items.extend(
+        check::background_lines(ws)
+            .into_iter()
+            .map(|line| Item::new("background check", &[], line)),
+    );
+    items.extend(
+        hold::lines(ws)
+            .into_iter()
+            .map(|line| Item::new("checks held", &[], line)),
+    );
 
     // Work that exists nowhere else.
     let unsaved: Vec<&str> = cloned
@@ -54,37 +103,50 @@ fn everything(ws: &Workspace) -> Result<Vec<String>> {
         .map(|status| status.name.as_str())
         .collect();
     if !unsaved.is_empty() {
-        lines.push(format!(
-            "{}: uncommitted work with no snapshot in the last hour: `monolit snapshot`",
-            names(&unsaved)
+        items.push(Item::new(
+            "no snapshot",
+            &unsaved,
+            format!(
+                "{}: uncommitted work with no snapshot in the last hour: `monolit snapshot`",
+                names(&unsaved)
+            ),
         ));
     }
     if let Some(line) = unit::status_line(ws)?.filter(|line| line.starts_with("no unit open")) {
-        lines.push(line);
+        items.push(Item::new("no unit", &[], line));
     }
     let stale = artifact::stale_file_copies(ws);
     if !stale.is_empty() {
         let copies: Vec<&str> = stale.iter().map(String::as_str).collect();
-        lines.push(format!(
-            "{} out of date with the file {} copied from: `monolit artifact update`",
-            names(&copies),
-            if copies.len() == 1 {
-                "it is"
-            } else {
-                "they are"
-            }
+        items.push(Item::new(
+            "stale copy",
+            &[],
+            format!(
+                "{} out of date with the file {} copied from: `monolit artifact update`",
+                names(&copies),
+                if copies.len() == 1 {
+                    "it is"
+                } else {
+                    "they are"
+                }
+            ),
         ));
     }
+    items.extend(sync_failures(ws));
     let relocked: Vec<&str> = cloned
         .iter()
         .filter(|status| status.locked_branch.is_some())
         .map(|status| status.name.as_str())
         .collect();
     if !relocked.is_empty() {
-        lines.push(format!(
-            "{}: monolit.lock and the map describe another branch than monolit.toml names: `monolit sync {} --commit`",
-            names(&relocked),
-            relocked.join(" ")
+        items.push(Item::new(
+            "lock on another branch",
+            &relocked,
+            format!(
+                "{}: monolit.lock and the map describe another branch than monolit.toml names: `monolit sync {} --commit`",
+                names(&relocked),
+                relocked.join(" ")
+            ),
         ));
     }
     for status in &cloned {
@@ -96,32 +158,47 @@ fn everything(ws: &Workspace) -> Result<Vec<String>> {
                 .since
                 .map(|since| format!(" since {}", snapshot::readable(since)))
                 .unwrap_or_default();
-            lines.push(format!(
-                "{}: {behind} behind origin/{default}, its merge refused{since} ({}): {}",
-                status.name,
-                refusal.reason,
-                refusal.remedy(&status.name, default)
-            ));
+            items.push(
+                Item::new(
+                    "merge refused",
+                    &[&status.name],
+                    format!(
+                        "{}: {behind} behind origin/{default}, its merge refused{since} ({}): {}",
+                        status.name,
+                        refusal.reason,
+                        refusal.remedy(&status.name, default)
+                    ),
+                )
+                .red(),
+            );
         } else if *behind >= DRIFT_COMMITS {
             let remedy = if ws.manifest.sync.merge_default {
                 format!("`monolit sync {}` merges it", status.name)
             } else {
                 format!("`git merge origin/{default}` in the repo merges it")
             };
-            lines.push(format!(
-                "{}: {behind} behind origin/{default}: {remedy}",
-                status.name
+            items.push(Item::new(
+                "behind the default branch",
+                &[&status.name],
+                format!(
+                    "{}: {behind} behind origin/{default}: {remedy}",
+                    status.name
+                ),
             ));
         }
     }
     for status in &cloned {
         if !status.both_sides.is_empty() {
-            lines.push(format!(
-                "{}: {} behind {} with {} changed on both sides: `monolit status --verbose` lists them, to look at before rebasing",
-                status.name,
-                status.behind,
-                status.upstream,
-                counted(status.both_sides.len(), "file")
+            items.push(Item::new(
+                "changed on both sides",
+                &[&status.name],
+                format!(
+                    "{}: {} behind {} with {} changed on both sides: `monolit status --verbose` lists them, to look at before rebasing",
+                    status.name,
+                    status.behind,
+                    status.upstream,
+                    counted(status.both_sides.len(), "file")
+                ),
             ));
         }
     }
@@ -139,27 +216,69 @@ fn everything(ws: &Workspace) -> Result<Vec<String>> {
             ));
         }
         if !extras.is_empty() {
-            lines.push(format!(
-                "{}: {} in prototype mode: `monolit status --verbose` names them",
-                status.name,
-                extras.join(" and ")
+            items.push(Item::new(
+                "extra branches",
+                &[&status.name],
+                format!(
+                    "{}: {} in prototype mode: `monolit status --verbose` names them",
+                    status.name,
+                    extras.join(" and ")
+                ),
             ));
         }
     }
-    lines.extend(check::outdated_confirmations(ws));
+    items.extend(
+        check::outdated_confirmations(ws)
+            .into_iter()
+            .map(|line| Item::new("check confirmed long ago", &[], line)),
+    );
     let missing: Vec<&str> = repos
         .iter()
         .filter(|(_, status)| status.is_none())
         .map(|(name, _)| name.as_str())
         .collect();
     if !missing.is_empty() {
-        lines.push(format!(
-            "{} not cloned: `monolit sync {}`",
-            names(&missing),
-            missing.join(" ")
+        items.push(Item::new(
+            "not cloned",
+            &missing,
+            format!(
+                "{} not cloned: `monolit sync {}`",
+                names(&missing),
+                missing.join(" ")
+            ),
         ));
     }
-    Ok(lines)
+    Ok(items)
+}
+
+/// What the last sync could not do. One line for a machine that was offline, not one a repo.
+fn sync_failures(ws: &Workspace) -> Option<Item> {
+    let last = sync::last(ws);
+    let ago = snapshot::age(snapshot::now().saturating_sub(last.at));
+    if last.offline {
+        return Some(Item::new(
+            "offline",
+            &[],
+            format!(
+                "no repo could be fetched at the last sync, {ago} ago: this machine looked offline"
+            ),
+        ));
+    }
+    let failed: Vec<&str> = last
+        .repos
+        .iter()
+        .filter(|(name, result)| result.failed && ws.manifest.repos.contains_key(*name))
+        .map(|(name, _)| name.as_str())
+        .collect();
+    if failed.is_empty() {
+        return None;
+    }
+    let text = format!(
+        "{}: the last sync failed: `monolit sync {}` tries again and says why",
+        names(&failed),
+        failed.join(" ")
+    );
+    Some(Item::new("sync failed", &failed, text).red())
 }
 
 fn capped(mut lines: Vec<String>) -> Vec<String> {
@@ -172,7 +291,8 @@ fn capped(mut lines: Vec<String>) -> Vec<String> {
 }
 
 pub fn next(ws: &Workspace) -> Result<()> {
-    for line in capped(everything(ws)?) {
+    let lines = items(ws)?.into_iter().map(|item| item.text).collect();
+    for line in capped(lines) {
         println!("{line}");
     }
     Ok(())

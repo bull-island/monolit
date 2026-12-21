@@ -254,6 +254,16 @@ working is written here before it is built, and the weekly report
   way. It has not if the entry is written once and nothing reads it: then
   the line costs every turn its bytes for nothing, and it goes. The report
   cannot say whether an agent read the slice's `CLAUDE.md`; the owner can.
+- **The page** (2026-12-21, to be judged on the reports up to 2027-01-31). In
+  the week measured, two working branches went four days without their
+  default branch. Every session was told so as it started, by `next`, and no
+  agent acted: it was not what any of them had been asked to do. The person
+  was told nothing. `monolit page` puts the same findings where a person
+  looks. It has worked if a refused merge is cleared within a day: the
+  report's "the oldest has stood for" stays at 0 or 1, and its count of timer
+  runs that wrote the page red falls week on week. It has not if merges stand
+  refused for days as before, or if `page` is never run and the file never
+  opened: then a person does not look at a page either, and it is removed.
 
 ## What already exists
 

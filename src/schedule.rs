@@ -220,6 +220,11 @@ pub fn remove(ws: &Workspace) -> Result<()> {
     Ok(())
 }
 
+/// Whether the recurring sync is installed for this workspace.
+pub fn is_installed(ws: &Workspace) -> bool {
+    plist_path(&ws.root).is_ok_and(|path| path.exists())
+}
+
 pub fn status(ws: &Workspace) -> Result<()> {
     require_macos()?;
     let path = plist_path(&ws.root)?;

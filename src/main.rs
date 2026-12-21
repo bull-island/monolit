@@ -20,6 +20,7 @@ mod manifest;
 mod map;
 mod mode;
 mod next;
+mod page;
 mod quiet;
 mod report;
 mod schedule;
@@ -50,6 +51,7 @@ const WHEN_TO_USE: &str = "\
 When to reach for what:
   monolit next              what needs attention now, most urgent first
   monolit status            each repo's branch, distance from upstream and state; no fetch
+  monolit page --open       the same for a person: one page in the browser, kept current by the timer
   monolit sync              update every repo and the map; `sync <repo>` touches only that one
   monolit check             after changing code: each changed repo's own format, lint and type checks
   monolit test              after changing code: the tests of the repos the change reaches, and of
@@ -118,6 +120,12 @@ enum Command {
     },
     /// Print what needs attention now, most urgent first, each with its command; nothing when all is well
     Next,
+    /// Write where every clone stands to .monolit/page.html, for a person to glance at
+    Page {
+        /// Open it in the browser
+        #[arg(long)]
+        open: bool,
+    },
     /// List the guarded words (by default this tool's own name) in the lines a repo would gain
     Guard,
     /// Save every repo's uncommitted and untracked work under .monolit/snapshots/
@@ -482,7 +490,7 @@ fn run(command: Command) -> Result<ExitCode> {
                 still: false,
                 automatic: false,
             };
-            let code = run_sync(&ws, moves, no_map, &repos)?;
+            let code = run_sync(&ws, moves, no_map, &repos, None)?;
             if commit {
                 sync::commit_generated(&ws)?;
             }
@@ -530,6 +538,7 @@ fn run(command: Command) -> Result<ExitCode> {
                             false
                         });
                     // An automatic sync moves checkouts only when nothing is at work on them.
+                    let mut held = None;
                     let (still, automatic) = match quiet::decide(&ws) {
                         quiet::Decision::Move => (false, true),
                         quiet::Decision::Wait(reason, since) => {
@@ -540,6 +549,7 @@ fn run(command: Command) -> Result<ExitCode> {
                                 ),
                                 None => println!("checkouts not moved: {reason}"),
                             }
+                            held = Some(reason);
                             (true, true)
                         }
                         quiet::Decision::Overdue(reason, since) => {
@@ -556,9 +566,12 @@ fn run(command: Command) -> Result<ExitCode> {
                         still,
                         automatic,
                     };
-                    let code = run_sync(&ws, moves, false, &[])?;
+                    let code = run_sync(&ws, moves, false, &[], held.as_deref())?;
                     if let Err(error) = report::weekly(&ws, &Cli::command()) {
                         println!("report: FAILED: {error:#}");
+                    }
+                    if let Err(error) = page::timed(&ws) {
+                        println!("page: FAILED: {error:#}");
                     }
                     return Ok(if saved { code } else { ExitCode::FAILURE });
                 }
@@ -602,6 +615,7 @@ fn run(command: Command) -> Result<ExitCode> {
         }
         Command::Status { verbose } => status::status(&Workspace::discover()?, verbose)?,
         Command::Next => next::next(&Workspace::discover()?)?,
+        Command::Page { open } => page::page(&Workspace::discover()?, open)?,
         Command::Guard if !guard::guard(&Workspace::discover()?)? => {
             return Ok(ExitCode::FAILURE);
         }
@@ -724,8 +738,14 @@ fn offer_ide_roots(root: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-fn run_sync(ws: &Workspace, moves: sync::Moves, no_map: bool, only: &[String]) -> Result<ExitCode> {
-    let all_synced = sync::sync(ws, moves, only)?;
+fn run_sync(
+    ws: &Workspace,
+    moves: sync::Moves,
+    no_map: bool,
+    only: &[String],
+    held: Option<&str>,
+) -> Result<ExitCode> {
+    let all_synced = sync::sync(ws, moves, only, held)?;
     if !no_map {
         map::map(ws)?;
     }

@@ -558,6 +558,13 @@ fn no_repo_reachable_is_one_run_offline_not_a_failure_for_each() {
     let did = &recorded.last().unwrap()["did"];
     assert_eq!(did["offline: no repo could be fetched"], 1, "{did}");
     assert!(did.get("repo failed to sync").is_none(), "{did}");
+    let next = monolit(&fixture.ws, &["next"]);
+    assert!(
+        next.starts_with("no repo could be fetched at the last sync, ")
+            && next.ends_with(" ago: this machine looked offline\n")
+            && next.lines().count() == 1,
+        "{next}"
+    );
 }
 
 #[test]
@@ -962,6 +969,9 @@ fn nothing_generated_names_the_people_in_a_repos_history() {
         6,
         "the index, the lock and a rule for each repo"
     );
+    // The page stays on the machine, and still has no call to name anyone.
+    monolit(&fixture.ws, &["page"]);
+    generated.push(fixture.ws.join(".monolit/page.html"));
     for path in generated {
         let text = fs::read_to_string(&path).unwrap();
         for identity in ["Fixture Author", "fixture@example.invalid"] {
@@ -2289,6 +2299,221 @@ fn a_slice_gets_a_folder_an_entry_and_one_line_in_the_block() {
         stderr_of(&refused).contains("slice search: left is not a repo in this workspace"),
         "{}",
         stderr_of(&refused)
+    );
+}
+
+#[test]
+fn the_page_shows_each_clone_under_its_slice_with_what_needs_fixing() {
+    let (fixture, backend) = working_on_dev();
+    monolit(&fixture.ws, &["sync"]);
+    let output = monolit(&fixture.ws, &["page"]);
+    assert!(
+        output.starts_with("page: .monolit/page.html: all clear\n"),
+        "{output}"
+    );
+    let page = fixture.read(".monolit/page.html");
+    assert!(page.starts_with("<!doctype html>\n"), "{page}");
+    assert!(
+        page.contains("<header class=\"banner green\"><div><h1>All clear</h1>"),
+        "{page}"
+    );
+    assert!(page.contains("<h2>Clones</h2>"), "{page}");
+    for repo in REPOS {
+        assert!(
+            page.contains(&format!("<th scope=\"row\">{repo}</th>")),
+            "{page}"
+        );
+    }
+    assert!(
+        page.contains("<p class=\"state\">clean, level with origin/dev</p>"),
+        "{page}"
+    );
+
+    // A refused merge in a slice's repo, and a branch whose name would be markup.
+    commit(&backend, "NEWS.md", "ours\n");
+    fixture.push_upstream("backend", "NEWS.md", "theirs\n");
+    git(
+        &fixture.clone_dir("py-client"),
+        &["checkout", "--quiet", "-b", "topic/a<b>&c"],
+    );
+    monolit(
+        &fixture.ws,
+        &["slice", "new", "checkout", "backend", "frontend"],
+    );
+    let start = 1_800_000_000;
+    monolit_at(&fixture.ws, start, &["sync", "backend"]);
+    let output = monolit_at(&fixture.ws, start + 3_600, &["page"]);
+    assert!(
+        output.starts_with("page: .monolit/page.html: 1 to fix now\n"),
+        "{output}"
+    );
+    let page = fixture.read(".monolit/page.html");
+    assert!(
+        page.contains("<title>ws: 1 to fix now</title>")
+            && page.contains("<header class=\"banner red\"><div><h1>1 to fix now</h1>"),
+        "{page}"
+    );
+    assert!(
+        page.contains(
+            "<tr class=\"red\"><td class=\"dot\"><span class=\"mark\"></span>\
+             <span class=\"label\">to fix now</span></td><th scope=\"row\">backend</th>\
+             <td class=\"branch\"><code>dev</code></td>"
+        ),
+        "{page}"
+    );
+    assert!(
+        page.contains(
+            "<li class=\"red\"><strong>Merge refused.</strong> 1 behind origin/main, its merge \
+             refused since 2027-01-15 08:00 (conflict in NEWS.md): <code>git merge \
+             origin/main</code> in backend/ and settle it by hand, once</li>"
+        ),
+        "{page}"
+    );
+    assert!(
+        page.contains(
+            "<p class=\"quiet\">Last sync, <time datetime=\"2027-01-15T08:00:00Z\">2027-01-15 \
+             08:00 UTC</time>: up to date, 1 ahead of origin/dev; 1 new on origin/main, not \
+             merged: conflict in NEWS.md; "
+        ),
+        "{page}"
+    );
+    assert!(
+        page.contains("<code>topic/a&lt;b&gt;&amp;c</code>") && !page.contains("a<b>&c"),
+        "{page}"
+    );
+    // The active slice's clones come first, then the rest.
+    let slice = page
+        .find("<h2>checkout <span class=\"tag\">active slice</span></h2>")
+        .expect("the slice has a heading");
+    let rest = page.find("<h2>In no slice</h2>").expect("so do the others");
+    let row = |repo: &str| {
+        page.find(&format!("<th scope=\"row\">{repo}</th>"))
+            .unwrap()
+    };
+    assert!(slice < row("backend") && row("backend") < row("frontend"));
+    assert!(
+        row("frontend") < rest && rest < row("py-client") && row("py-client") < row("shared-lib")
+    );
+
+    // It stays out of git, like everything under .monolit/.
+    assert!(
+        !git(
+            &fixture.ws,
+            &["status", "--porcelain", "--untracked-files=all"]
+        )
+        .contains("page.html")
+    );
+}
+
+#[test]
+fn work_left_as_its_snapshot_holds_it_stays_saved_however_old_the_snapshot() {
+    let fixture = Fixture::synced();
+    let start = 1_800_000_000;
+    append(&fixture.clone_dir("backend").join("README.md"), "wip\n");
+    monolit_at(&fixture.ws, start, &["snapshot"]);
+
+    // A day on with no snapshot run, the work is not known to be saved.
+    let next = monolit_at(&fixture.ws, start + 86_400, &["next"]);
+    assert!(
+        next.contains("backend: uncommitted work with no snapshot"),
+        "{next}"
+    );
+    // A run that finds it unchanged says it is, and then it is.
+    let again = monolit_at(&fixture.ws, start + 86_400, &["snapshot"]);
+    assert!(again.contains("unchanged"), "{again}");
+    assert_eq!(monolit_at(&fixture.ws, start + 86_400 + 60, &["next"]), "");
+    assert_eq!(snapshot_ids(&fixture, "backend").len(), 1);
+}
+
+#[test]
+fn the_timer_rewrites_the_page_and_a_failed_sync_turns_it_red() {
+    let fixture = Fixture::synced();
+    let start = 1_800_000_000;
+    let ran = monolit_at(&fixture.ws, start, &["schedule", "run"]);
+    assert!(
+        ran.ends_with("page: .monolit/page.html: all clear\n"),
+        "{ran}"
+    );
+    let recorded = usage_lines(&fixture);
+    let did = &recorded.last().unwrap()["did"];
+    assert_eq!(did["page written: all clear"], 1, "{did}");
+    assert!(
+        fixture
+            .read(".monolit/page.html")
+            .contains("<h1>All clear</h1>")
+    );
+
+    fs::rename(
+        fixture.upstream.join("frontend.git"),
+        fixture.upstream.join("moved.git"),
+    )
+    .unwrap();
+    let failed = monolit_as(&fixture.ws, start + 3_600, &[], &["schedule", "run"]);
+    let ran = String::from_utf8_lossy(&failed.stdout);
+    assert!(
+        ran.ends_with("page: .monolit/page.html: 1 to fix now\n"),
+        "{ran}"
+    );
+    let recorded = usage_lines(&fixture);
+    let did = &recorded.last().unwrap()["did"];
+    assert_eq!(did["page written: something to fix"], 1, "{did}");
+    let page = fixture.read(".monolit/page.html");
+    assert!(
+        page.contains(
+            "<li class=\"red\"><strong>Sync failed.</strong> the last sync failed: <code>monolit \
+             sync frontend</code> tries again and says why</li>"
+        ),
+        "{page}"
+    );
+    assert!(page.contains("FAILED: git fetch"), "{page}");
+    // `next` says so too, as a session starts.
+    let next = monolit(&fixture.ws, &["next"]);
+    assert_eq!(
+        next,
+        "frontend: the last sync failed: `monolit sync frontend` tries again and says why\n"
+    );
+
+    // A sync that goes through takes it back.
+    fs::rename(
+        fixture.upstream.join("moved.git"),
+        fixture.upstream.join("frontend.git"),
+    )
+    .unwrap();
+    let ran = monolit_at(&fixture.ws, start + 7_200, &["schedule", "run"]);
+    assert!(
+        ran.ends_with("page: .monolit/page.html: all clear\n"),
+        "{ran}"
+    );
+    assert_eq!(monolit(&fixture.ws, &["next"]), "");
+}
+
+#[test]
+fn page_open_hands_the_file_to_the_systems_opener() {
+    let fixture = Fixture::synced();
+    // Stands in for `open` and `xdg-open`: it notes what it was asked to open.
+    for opener in ["open", "xdg-open"] {
+        let script = fixture.bin.join(opener);
+        fs::write(&script, "#!/bin/sh\necho \"$1\" > \"$OPENED\"\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let opened = fixture.bin.join("opened");
+    let path = format!(
+        "{}:{}",
+        fixture.bin.display(),
+        std::env::var("PATH").unwrap()
+    );
+    let output = run(Command::new(env!("CARGO_BIN_EXE_monolit"))
+        .current_dir(&fixture.ws)
+        .args(["page", "--open"])
+        .env("PATH", path)
+        .env("OPENED", &opened));
+    assert_eq!(
+        stdout_of(output, "monolit page --open"),
+        "page: .monolit/page.html: all clear\n"
+    );
+    assert_eq!(
+        fs::read_to_string(&opened).unwrap().trim(),
+        fixture.ws.join(".monolit/page.html").to_str().unwrap()
     );
 }
 
@@ -4095,10 +4320,13 @@ fn tree_of(dir: &Path) -> BTreeMap<String, Vec<u8>> {
     files
 }
 
+/// A snapshot is a folder; the file beside them says when the latest was last found current.
 fn snapshot_ids(fixture: &Fixture, repo: &str) -> Vec<String> {
     let mut ids: Vec<String> = fs::read_dir(fixture.ws.join(".monolit/snapshots").join(repo))
         .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .map(|entry| entry.unwrap())
+        .filter(|entry| entry.path().is_dir())
+        .map(|entry| entry.file_name().into_string().unwrap())
         .collect();
     ids.sort();
     ids
@@ -5292,7 +5520,7 @@ fn the_usage_report_is_counts_and_letters_and_the_timer_writes_one_a_week() {
         &["schedule", "run"],
     ));
     assert!(
-        first.ends_with("report: the week's usage is in .monolit/reports/2027-01-15.md\n"),
+        first.contains("\nreport: the week's usage is in .monolit/reports/2027-01-15.md\n"),
         "{first}"
     );
     let written = fixture.read(".monolit/reports/2027-01-15.md");
@@ -5319,13 +5547,14 @@ Counts only. No repo's name, branch, path or typed word is in this report; repos
 | `snapshot` | 1 | - | - | - | - | 0 | 0 |
 | `sync` | 1 | - | - | - | - | 0 | 0 |
 
-Never run: help, init, add, status, next, guard, snapshot list, snapshot show, snapshot restore, mode, unit start, unit done, unit list, unit log, schedule install, schedule remove, schedule status, hook install, hook remove, map, adrs, feature start, feature pr, feature status, feature finish, slice new, deps, link, unlink, test, check, hold, release, timings, artifact check, artifact update, usage.
+Never run: help, init, add, status, next, page, guard, snapshot list, snapshot show, snapshot restore, mode, unit start, unit done, unit list, unit log, schedule install, schedule remove, schedule status, hook install, hook remove, map, adrs, feature start, feature pr, feature status, feature finish, slice new, deps, link, unlink, test, check, hold, release, timings, artifact check, artifact update, usage.
 
 ## What the runs did
 
 | command | what | times |
 | --- | --- | --- |
 | `schedule run` | nothing to snapshot | 3 |
+| `schedule run` | page written: all clear | 1 |
 | `schedule run` | snapshot unchanged | 1 |
 | `schedule run` | up to date | 4 |
 | `snapshot` | nothing to snapshot | 3 |
@@ -5380,8 +5609,12 @@ Never run: help, init, add, status, next, guard, snapshot list, snapshot show, s
         &[],
         &["schedule", "run"],
     ));
+    // The work snapshotted a week ago is unchanged, so it is still saved, and nothing needs a look.
     assert!(
-        next_week.ends_with("report: the week's usage is in .monolit/reports/2027-01-22.md\n"),
+        next_week.ends_with(
+            "report: the week's usage is in .monolit/reports/2027-01-22.md\n\
+             page: .monolit/page.html: all clear\n"
+        ),
         "{next_week}"
     );
 
@@ -5487,8 +5720,8 @@ fn every_run_in_a_workspace_is_recorded_by_command_and_caller_and_never_by_value
             // It could not do its work, and said why: an error, not a plain no.
             json!({"at": now + 2, "command": "mode", "with": ["<mode>"], "caller": "agent", "ok": false, "error": true}),
             json!({"at": now + 3, "command": "hook session", "with": [], "caller": "hook", "ok": true, "did": {"nothing to snapshot": 4}}),
-            json!({"at": now + 4, "command": "schedule run", "with": [], "caller": "hook", "ok": true, "did": {"nothing to snapshot": 4, "up to date": 4}}),
-            json!({"at": now + 5, "command": "schedule run", "with": [], "caller": "timer", "ok": true, "did": {"nothing to snapshot": 4, "up to date": 4}}),
+            json!({"at": now + 4, "command": "schedule run", "with": [], "caller": "hook", "ok": true, "did": {"nothing to snapshot": 4, "page written: all clear": 1, "up to date": 4}}),
+            json!({"at": now + 5, "command": "schedule run", "with": [], "caller": "timer", "ok": true, "did": {"nothing to snapshot": 4, "page written: all clear": 1, "up to date": 4}}),
             run(6, "help", &[], "agent", true),
             run(7, "feature pr", &["--help"], "agent", true),
             run(8, "unit", &["--help"], "agent", false),

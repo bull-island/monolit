@@ -1,11 +1,13 @@
 //! `monolit sync` and `monolit status`: keeping every clone current with its upstream.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File, TryLockError};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, anyhow, bail};
+use serde::{Deserialize, Serialize};
 
 use crate::check::FILES;
 use crate::git::{self, git, git_ok};
@@ -32,8 +34,42 @@ pub struct Moves {
     pub automatic: bool,
 }
 
-/// One repo failing does not stop the others. Whether all succeeded.
-pub fn sync(ws: &Workspace, moves: Moves, only: &[String]) -> Result<bool> {
+/// How the last sync of each repo went, for `next` and the page: a failed fetch is otherwise only
+/// a line in a log that has scrolled on.
+const LAST: &str = ".monolit/last-sync.json";
+
+#[derive(Default, Serialize, Deserialize)]
+pub struct LastSync {
+    /// When a sync last ran, in seconds since 1970; 0 if none has.
+    pub at: u64,
+    /// Why that sync moved no checkout, if it was held.
+    #[serde(default)]
+    pub held: Option<String>,
+    /// No repo could be fetched.
+    #[serde(default)]
+    pub offline: bool,
+    #[serde(default)]
+    pub repos: BTreeMap<String, RepoResult>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct RepoResult {
+    pub at: u64,
+    pub failed: bool,
+    /// The repo's row in the sync's table.
+    pub result: String,
+}
+
+pub fn last(ws: &Workspace) -> LastSync {
+    fs::read_to_string(ws.root.join(LAST))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+/// One repo failing does not stop the others. Whether all succeeded. `held` is why this sync was
+/// told to move no checkout, for the record.
+pub fn sync(ws: &Workspace, moves: Moves, only: &[String], held: Option<&str>) -> Result<bool> {
     for name in only {
         if !ws.manifest.repos.contains_key(name) {
             let known: Vec<&str> = ws.manifest.repos.keys().map(String::as_str).collect();
@@ -89,20 +125,38 @@ pub fn sync(ws: &Workspace, moves: Moves, only: &[String]) -> Result<bool> {
     }
     let mut rows = Vec::new();
     let mut all_ok = true;
+    let now = snapshot::now();
+    let mut record = last(ws);
+    record.at = now;
+    record.held = held.map(str::to_string);
+    record.offline = offline;
+    record
+        .repos
+        .retain(|name, _| ws.manifest.repos.contains_key(name));
     for ((name, _), outcome) in repos.into_iter().zip(outcomes) {
-        match outcome {
+        let (commit, failed, result) = match outcome {
             Ok((entry, summary)) => {
-                rows.push([name.clone(), git::short(&entry.commit).to_string(), summary]);
+                let commit = git::short(&entry.commit).to_string();
                 lock.repos.insert(name.clone(), entry);
+                (commit, false, summary)
             }
             Err(Failed { error, .. }) => {
                 all_ok = false;
                 if !offline {
                     usage::did("repo failed to sync");
                 }
-                rows.push([name.clone(), "-".to_string(), format!("FAILED: {error:#}")]);
+                ("-".to_string(), true, format!("FAILED: {error:#}"))
             }
-        }
+        };
+        rows.push([name.clone(), commit, result.clone()]);
+        let at = now;
+        record
+            .repos
+            .insert(name.clone(), RepoResult { at, failed, result });
+    }
+    // Losing the record loses nothing a sync does, so it never fails one.
+    if let Ok(text) = serde_json::to_string_pretty(&record) {
+        let _ = fs::write(ws.root.join(LAST), text + "\n");
     }
     // The repos that were not asked for are locked at what their clones
     // already know of upstream: nothing is fetched and no checkout moves.

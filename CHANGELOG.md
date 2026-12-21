@@ -52,6 +52,36 @@ A session doing this keeps to three rules:
   is reported through it either: what a session finds stays in the session, or
   goes where the owner says.
 
+## 2026-12-21, later still: a page for the person
+
+### Added
+
+- **`monolit page`** writes `.monolit/page.html`: a banner (green, orange or
+  red), each clone under its slice with its branch, its state, what the last
+  sync did to it and what needs fixing, and the week's numbers at the foot.
+  `monolit page --open` opens it in the browser. It stays on the machine.
+- **The timer rewrites the page** after every sync, and notes in the usage
+  record how the workspace stood (`page written: something to fix` and the
+  like). An open tab reloads itself each minute.
+- **`monolit next` reports a repo whose last sync failed**, until a sync of it
+  goes through, and a sync in which no repo could be fetched as one line.
+  `.monolit/last-sync.json` holds each repo's last result.
+- This is a trial, to be judged on the weekly reports up to 2027-01-31.
+  `OPINIONS.md`, under "Trials", says what would count as it working.
+
+### Fixed
+
+- Uncommitted work that a snapshot run finds unchanged counts as saved as of
+  that run. Before, `status` and `next` went by the age of the snapshot alone,
+  so work left as it was for more than an hour read as `no snapshot in the
+  last hour` for good, and `monolit snapshot` could not clear it.
+
+### After updating
+
+- `monolit page --open` once, in each workspace, and tell the owner the page
+  is there to keep open or bookmark: the trial says nothing unless they do.
+- Nothing else. The first timed sync after the update writes the page.
+
 ## 2026-12-21, later: slices
 
 ### Added

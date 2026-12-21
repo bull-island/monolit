@@ -50,6 +50,7 @@ If `cargo` is not found, run `source "$HOME/.cargo/env"` first.
 - `src/report.rs` `usage --report`: a week of that record as counts that name no repo; the timer writes one a week
 - `src/snapshot.rs`, `src/unit.rs` `snapshot ...` and `unit ...`: copies of uncommitted work, and the log built on them
 - `src/status.rs`, `src/next.rs` `status` and `next`: what each clone needs attention for, and what to do about it
+- `src/page.rs` `page`: the same as one HTML file for a person, which the timer rewrites
 - `src/mode.rs` `mode`: prototype and production, and the hook that refuses new branches in prototype
 - `src/hold.rs` `hold` and `release`: keeping the checks off a repo while its files are being changed
 - `src/quiet.rs` whether an automatic sync may move checkouts

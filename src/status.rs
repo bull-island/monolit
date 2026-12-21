@@ -59,7 +59,9 @@ impl RepoStatus {
         matches!(self.snapshot_age, Some(age) if age.is_none_or(|age| age > STALE_SNAPSHOT_SECONDS))
     }
 
-    fn parts(&self) -> Vec<String> {
+    /// Everything worth saying about the clone, as `status` words it; none when it is clean and
+    /// level with its upstream.
+    pub fn parts(&self) -> Vec<String> {
         let upstream = &self.upstream;
         let mut parts = Vec::new();
         if self.ahead > 0 {
@@ -139,10 +141,8 @@ pub fn inspect(ws: &Workspace) -> Result<Vec<(String, Option<RepoStatus>)>> {
         let (ahead, behind) = git::ahead_behind(&dir, &upstream)?;
         let pending = git(&dir, &["status", "--porcelain", "--untracked-files=all"])?;
         let has_work = !pending.is_empty();
-        let snapshot_age = has_work.then(|| {
-            let latest = snapshot::latest(ws, name)?;
-            Some(now.saturating_sub(snapshot::epoch_of(&latest.id)?))
-        });
+        let snapshot_age =
+            has_work.then(|| Some(now.saturating_sub(snapshot::covered_at(ws, name)?)));
         let behind_default = remote_default(&dir)
             .filter(|default| *default != tracked && branch.as_deref() == Some(tracked.as_str()))
             .and_then(|default| {

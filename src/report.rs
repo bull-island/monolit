@@ -281,6 +281,49 @@ pub fn report(ws: &Workspace, definition: &clap::Command, days: u64) -> Result<S
     Ok(text)
 }
 
+/// The week in a few numbers, for the page.
+#[derive(Default)]
+pub struct Week {
+    pub runs: usize,
+    pub by_agent: usize,
+    pub fast_forwarded: usize,
+    /// Merges of a default branch that went through, and that were refused.
+    pub merged: usize,
+    pub refused: usize,
+    /// Runs, and how many failed.
+    pub checks: (usize, usize),
+    pub tests: (usize, usize),
+}
+
+pub fn week(ws: &Workspace) -> Week {
+    let from = snapshot::now().saturating_sub(DAYS * 86_400);
+    let mut week = Week::default();
+    for run in usage::read(ws).into_iter().filter(|run| run.at >= from) {
+        week.runs += 1;
+        week.by_agent += usize::from(run.caller == "agent");
+        for (what, times) in run.did {
+            match what.as_str() {
+                "fast-forwarded" => week.fast_forwarded += times,
+                "default branch merged" => week.merged += times,
+                "default branch not merged: conflict"
+                | "default branch not merged: git refused"
+                | "default branch not merged: the check failed"
+                | "default branch not merged: the install failed" => week.refused += times,
+                _ => {}
+            }
+        }
+    }
+    for run in timings::since(ws, from) {
+        let tally = match run.kind {
+            "check" => &mut week.checks,
+            _ => &mut week.tests,
+        };
+        tally.0 += run.runs;
+        tally.1 += run.failed;
+    }
+    week
+}
+
 /// When the newest report in `DIR` was written, from its name.
 fn newest(dir: &Path) -> Option<u64> {
     fs::read_dir(dir)

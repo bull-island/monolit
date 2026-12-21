@@ -236,6 +236,20 @@ pub fn latest(ws: &Workspace, repo: &str) -> Option<Snapshot> {
     of_repo(ws, repo).pop()
 }
 
+/// When a snapshot run last found the latest snapshot still to hold the repo's work, in seconds
+/// since 1970, in a file beside the snapshots.
+const CONFIRMED: &str = "confirmed";
+
+/// When the repo's uncommitted work was last known to be saved: as its latest snapshot was taken,
+/// or as a later run found nothing changed since.
+pub fn covered_at(ws: &Workspace, repo: &str) -> Option<u64> {
+    let taken = epoch_of(&latest(ws, repo)?.id)?;
+    let confirmed = fs::read_to_string(repo_dir(ws, repo).join(CONFIRMED))
+        .ok()
+        .and_then(|text| text.trim().parse().ok());
+    Some(taken.max(confirmed.unwrap_or(0)))
+}
+
 pub fn open(ws: &Workspace, repo: &str, id: &str) -> Result<Snapshot> {
     ws.require(repo)?;
     let found = if id == LATEST {
@@ -375,6 +389,9 @@ fn take_one(ws: &Workspace, repo: &str, dir: &Path, now: u64) -> Result<State> {
     }
     let digest = work.digest(dir)?;
     if let Some(latest) = latest(ws, repo).filter(|latest| latest.digest == digest) {
+        // The work is as that snapshot holds it, so it is covered as of now, however old the
+        // snapshot: without this, work left alone for a day reads as never saved.
+        let _ = fs::write(repo_dir(ws, repo).join(CONFIRMED), now.to_string());
         return Ok(state(Some(latest.id), Outcome::Unchanged));
     }
     let Work {

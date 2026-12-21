@@ -55,6 +55,7 @@ ripgrep-based tools (Claude Code's Grep included) still search them.
 | `sync [repo...] [--rebase] [--no-map] [--commit]` | Clone or fetch every repo, or only those named, fast-forward what is safe, write the lock, refresh the map. |
 | `next` | What needs attention now, most urgent first, each with its command. Nothing when all is well. |
 | `status [--verbose]` | Each repo's branch, distance from upstream and what needs attention. No fetch. |
+| `page [--open]` | The same for a person: one HTML page, `.monolit/page.html`, that the timer rewrites after each sync. |
 | `snapshot` | Save every repo's uncommitted and untracked work under `.monolit/snapshots/`. |
 | `snapshot list [repo]` / `show <repo> <id>` / `restore <repo> <id>` | List snapshots, print one's patch, or put one back into a clean checkout. |
 | `mode [prototype\|production]` | Show the workspace's mode, or switch it. |
@@ -225,6 +226,36 @@ the default branch; a checkout that is behind with files changed on both sides; 
 this output, after taking a snapshot: at most eight lines, once per session,
 and none at all when there is nothing to do.
 
+A repo whose last sync failed is on the list until a sync of it goes through:
+`backend: the last sync failed: `monolit sync backend` tries again and says
+why`. A sync in which no repo could be fetched is one line, not one a repo.
+`.monolit/last-sync.json` holds each repo's last result.
+
+## The page: the same, for a person
+
+`next` tells an agent as its session starts. `monolit page` writes the same
+findings where a person will see them: one self-contained HTML file,
+`.monolit/page.html`, and `monolit page --open` opens it in the browser.
+
+- **A banner** in one of three colours: green, all clear; orange, something
+  worth a look; red, something that stays wrong until someone acts, which is a
+  refused merge of a default branch or a repo whose sync failed.
+- **Each clone**, under its slice with the active slice first: its branch, its
+  state as `status` words it, what the last sync did to it, and each finding
+  about it with the command that deals with it.
+- **About the workspace** at the foot: when the last sync ran and what held
+  it, the last seven days in six numbers, and links to the logs.
+- **The timer rewrites it** after every sync, so with `monolit schedule
+  install` it is never older than the interval. An open tab reloads itself
+  each minute. A page that nothing has rewritten for two hours says so at the
+  top: a status page that has quietly stopped is worse than none.
+- **It stays on the machine.** It names branches and paths, and lives under
+  `.monolit/`, which the top-level repo ignores.
+
+The timer also notes how the workspace stood as it wrote the page (`page
+written: something to fix`, `something worth a look` or `all clear`), so the
+weekly report says how many runs found it red.
+
 **Each command says what comes next.** Guidance an agent has to remember goes
 unused; a hint in the output of the command it just ran gets read. So:
 
@@ -234,6 +265,7 @@ unused; a hint in the output of the command it just ran gets read. So:
 | `add` | `sync <name>` |
 | `sync`, a branch that is behind | `sync --rebase` |
 | `sync`, a repo that failed | `sync <repo>` |
+| `page` | `page --open`; `schedule install`, where no timer rewrites it |
 | `status` | `status --verbose`, `snapshot`, `guard`, `unit start`, `check --explain`, as each applies |
 | `test`, a consumer of an artifact | `artifact update` |
 | `check`, no check configured | `check --explain <repo>` |
