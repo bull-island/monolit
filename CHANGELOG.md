@@ -52,6 +52,29 @@ A session doing this keeps to three rules:
   is reported through it either: what a session finds stays in the session, or
   goes where the owner says.
 
+## 2026-12-21, afternoon: a dot in the menu bar
+
+### Added
+
+- **`monolit menubar install`**, on macOS, puts a dot in the menu bar beside
+  the workspace folder's name: grey while the page is all clear, orange for
+  something worth a look, red for something to fix now, and hollow once the
+  page has gone two hours unwritten. Clicking it lists the findings and opens
+  the page. `monolit menubar status` and `monolit menubar remove` go with it.
+- It is a script run by `osascript`, kept running by a launchd agent, so
+  nothing else is installed. It reads `.monolit/page.json`, which `monolit
+  page` and the timer now write beside the page.
+- This is a trial. `OPINIONS.md`, under "Trials", says what would count as it
+  working.
+
+### After updating
+
+- Nothing has to be done, and no item appears by itself. It is the owner's
+  menu bar: tell the owner that `monolit menubar install`, run in a workspace,
+  adds one for it, and run it only if they say so.
+- Where an item is already installed, run `monolit menubar install` again
+  after this or any later update, so that it runs the new script.
+
 ## 2026-12-21, last: a notification for what is new on the page
 
 ### Added

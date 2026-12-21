@@ -271,9 +271,16 @@ working is written here before it is built, and the weekly report
   few a week and refused merges are cleared within the day they are told. It
   has not if it is turned off (`[page] notify = false`), or if the count runs
   to several a day: then it is telling of things nobody needs to act on, and
-  which findings it tells of is cut again before anything else is added. A
-  menu bar item waits on this: it is worth building only once the page is
-  shown to be looked at.
+  which findings it tells of is cut again before anything else is added.
+- **A dot in the menu bar** (2026-12-21, judged with the page). It was to wait
+  until the page was shown to be looked at. The owner chose to build it at
+  once: a notification is gone in seconds, and a dot that stays red in sight
+  may be what sends a person to the page at all. `monolit menubar install`
+  adds it, as a script the system already has the means to run. It has worked
+  if the report counts pages `opened from the menu bar` in most weeks, and
+  refused merges are cleared within a day of turning the dot red. It has not
+  if that count stays at zero while merges stand refused: then a red dot is
+  passed over as the log was, and it is removed.
 
 ## What already exists
 

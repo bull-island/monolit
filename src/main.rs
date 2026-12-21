@@ -18,6 +18,7 @@ mod ide;
 mod links;
 mod manifest;
 mod map;
+mod menubar;
 mod mode;
 mod next;
 mod notify;
@@ -53,6 +54,7 @@ When to reach for what:
   monolit next              what needs attention now, most urgent first
   monolit status            each repo's branch, distance from upstream and state; no fetch
   monolit page --open       the same for a person: one page in the browser, kept current by the timer
+  monolit menubar install   the page's colour as a dot in the macOS menu bar, for a person
   monolit sync              update every repo and the map; `sync <repo>` touches only that one
   monolit check             after changing code: each changed repo's own format, lint and type checks
   monolit test              after changing code: the tests of the repos the change reaches, and of
@@ -126,6 +128,14 @@ enum Command {
         /// Open it in the browser
         #[arg(long)]
         open: bool,
+        /// What the menu bar item adds, so that a week's report can count the pages it opened
+        #[arg(long, hide = true)]
+        from_menu_bar: bool,
+    },
+    /// A dot in the macOS menu bar that turns orange or red with the page; clicking it opens the page
+    Menubar {
+        #[command(subcommand)]
+        command: MenubarCommand,
     },
     /// List the guarded words (by default this tool's own name) in the lines a repo would gain
     Guard,
@@ -285,6 +295,19 @@ enum UnitCommand {
     List,
     /// Print the units as a Markdown table, to paste into a progress log
     Log,
+}
+
+#[derive(Subcommand)]
+enum MenubarCommand {
+    /// Add the menu bar item for this workspace, replacing any earlier one; it comes back at login
+    Install,
+    /// Take the menu bar item away
+    Remove,
+    /// Show whether the menu bar item is installed and running, and what it shows
+    Status,
+    /// What the installed job runs: the item itself
+    #[command(hide = true)]
+    Run,
 }
 
 #[derive(Subcommand)]
@@ -616,7 +639,16 @@ fn run(command: Command) -> Result<ExitCode> {
         }
         Command::Status { verbose } => status::status(&Workspace::discover()?, verbose)?,
         Command::Next => next::next(&Workspace::discover()?)?,
-        Command::Page { open } => page::page(&Workspace::discover()?, open)?,
+        Command::Page {
+            open,
+            from_menu_bar,
+        } => page::page(&Workspace::discover()?, open, from_menu_bar)?,
+        Command::Menubar { command } => match command {
+            MenubarCommand::Install => menubar::install(&Workspace::discover()?)?,
+            MenubarCommand::Remove => menubar::remove(&Workspace::discover()?)?,
+            MenubarCommand::Status => menubar::status(&Workspace::discover()?)?,
+            MenubarCommand::Run => menubar::run()?,
+        },
         Command::Guard if !guard::guard(&Workspace::discover()?)? => {
             return Ok(ExitCode::FAILURE);
         }

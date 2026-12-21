@@ -19,30 +19,38 @@ const MAX_LOG_BYTES: u64 = 1 << 20;
 const RUN_HEADER: &str = "== sync at ";
 
 /// Derived from the workspace's path alone, so `remove` finds the job whichever version of monolit
-/// installed it.
-fn label(root: &Path) -> String {
+/// installed it. `kind` tells a workspace's jobs apart: the sync, the menu bar item.
+pub(crate) fn job_label(kind: &str, root: &Path) -> String {
     let slug: String = root
         .to_string_lossy()
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
-    format!("dev.monolit.sync.{}", slug.trim_matches('-'))
+    format!("dev.monolit.{kind}.{}", slug.trim_matches('-'))
 }
 
-fn plist_path(root: &Path) -> Result<PathBuf> {
+fn label(root: &Path) -> String {
+    job_label("sync", root)
+}
+
+pub(crate) fn job_path(label: &str) -> Result<PathBuf> {
     let home = std::env::var_os("HOME").context("HOME is not set")?;
     Ok(PathBuf::from(home)
         .join("Library/LaunchAgents")
-        .join(format!("{}.plist", label(root))))
+        .join(format!("{label}.plist")))
 }
 
-fn xml_escape(text: &str) -> String {
+fn plist_path(root: &Path) -> Result<PathBuf> {
+    job_path(&label(root))
+}
+
+pub(crate) fn xml_escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
 }
 
-fn string_entry(key: &str, value: &str) -> String {
+pub(crate) fn string_entry(key: &str, value: &str) -> String {
     format!(
         "<key>{key}</key>\n    <string>{}</string>",
         xml_escape(value)
@@ -146,35 +154,21 @@ fn domain() -> Result<String> {
     ))
 }
 
-fn require_macos() -> Result<()> {
+pub(crate) fn require_macos(command: &str) -> Result<()> {
     if !cfg!(target_os = "macos") {
-        bail!("`monolit schedule` only supports macOS (launchd) so far");
+        bail!("`monolit {command}` only supports macOS (launchd) so far");
     }
     Ok(())
 }
 
 /// Failure means it was not loaded.
-fn unload(root: &Path) -> Result<()> {
-    launchctl(&["bootout", &format!("{}/{}", domain()?, label(root))]).map(drop)
+pub(crate) fn unload(label: &str) -> Result<()> {
+    launchctl(&["bootout", &format!("{}/{label}", domain()?)]).map(drop)
 }
 
-pub fn install(ws: &Workspace, minutes: u32) -> Result<()> {
-    require_macos()?;
-    if minutes == 0 {
-        bail!("--every must be at least 1 minute");
-    }
-    let exe = std::env::current_exe().context("cannot tell where monolit is installed")?;
-    let path = plist_path(&ws.root)?;
-    for dir in [path.parent(), ws.root.join(LOG).parent()]
-        .into_iter()
-        .flatten()
-    {
-        fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
-    }
-    fs::write(&path, plist(&ws.root, &exe, minutes, &environment()))
-        .with_context(|| format!("cannot write {}", path.display()))?;
-
-    unload(&ws.root)?;
+/// Start the job a plist describes, in place of any of that label already running.
+pub(crate) fn load(path: &Path, label: &str) -> Result<()> {
+    unload(label)?;
     let domain = domain()?;
     let plist_arg = path.to_string_lossy();
     // launchd can take a moment to let go of the job it was just told to stop.
@@ -193,6 +187,37 @@ pub fn install(ws: &Workspace, minutes: u32) -> Result<()> {
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
+    Ok(())
+}
+
+/// Whether launchd has the job and its program is running now.
+pub(crate) fn is_running(label: &str) -> bool {
+    let Ok(domain) = domain() else {
+        return false;
+    };
+    launchctl(&["print", &format!("{domain}/{label}")]).is_ok_and(|output| {
+        output.status.success()
+            && String::from_utf8_lossy(&output.stdout).contains("state = running")
+    })
+}
+
+pub fn install(ws: &Workspace, minutes: u32) -> Result<()> {
+    require_macos("schedule")?;
+    if minutes == 0 {
+        bail!("--every must be at least 1 minute");
+    }
+    let exe = std::env::current_exe().context("cannot tell where monolit is installed")?;
+    let path = plist_path(&ws.root)?;
+    for dir in [path.parent(), ws.root.join(LOG).parent()]
+        .into_iter()
+        .flatten()
+    {
+        fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    }
+    fs::write(&path, plist(&ws.root, &exe, minutes, &environment()))
+        .with_context(|| format!("cannot write {}", path.display()))?;
+
+    load(&path, &label(&ws.root))?;
 
     println!("scheduled `monolit sync` every {minutes} minute(s), starting now");
     println!(
@@ -208,13 +233,13 @@ pub fn install(ws: &Workspace, minutes: u32) -> Result<()> {
 
 /// The log stays.
 pub fn remove(ws: &Workspace) -> Result<()> {
-    require_macos()?;
+    require_macos("schedule")?;
     let path = plist_path(&ws.root)?;
     if !path.exists() {
         println!("no scheduled sync for this workspace");
         return Ok(());
     }
-    unload(&ws.root)?;
+    unload(&label(&ws.root))?;
     fs::remove_file(&path).with_context(|| format!("cannot remove {}", path.display()))?;
     println!("removed the scheduled sync ({})", path.display());
     Ok(())
@@ -226,7 +251,7 @@ pub fn is_installed(ws: &Workspace) -> bool {
 }
 
 pub fn status(ws: &Workspace) -> Result<()> {
-    require_macos()?;
+    require_macos("schedule")?;
     let path = plist_path(&ws.root)?;
     if !path.exists() {
         println!("no scheduled sync for this workspace; `monolit schedule install` adds one");

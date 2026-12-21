@@ -12,13 +12,13 @@ use tempfile::TempDir;
 const REPOS: [&str; 4] = ["shared-lib", "backend", "frontend", "py-client"];
 
 /// Ignore the developer's git configuration and use a fixed identity. No test puts a notification
-/// on the developer's screen: one that wants to see it posted names a program of its own.
+/// or a menu bar item on the developer's screen: one that wants to see it posted or started names
+/// a program of its own.
 fn run(command: &mut Command) -> Output {
-    if !command
-        .get_envs()
-        .any(|(name, _)| name == "MONOLIT_NOTIFIER")
-    {
-        command.env("MONOLIT_NOTIFIER", "");
+    for stand_in in ["MONOLIT_NOTIFIER", "MONOLIT_MENUBAR"] {
+        if !command.get_envs().any(|(name, _)| name == stand_in) {
+            command.env(stand_in, "");
+        }
     }
     command
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -2625,6 +2625,100 @@ fn page_open_hands_the_file_to_the_systems_opener() {
         fs::read_to_string(&opened).unwrap().trim(),
         fixture.ws.join(".monolit/page.html").to_str().unwrap()
     );
+    let recorded = usage_lines(&fixture);
+    assert!(recorded.last().unwrap().get("did").is_none());
+
+    // The menu bar item says where the asking came from, so a week's report can count it.
+    let path = format!(
+        "{}:{}",
+        fixture.bin.display(),
+        std::env::var("PATH").unwrap()
+    );
+    let output = run(Command::new(env!("CARGO_BIN_EXE_monolit"))
+        .current_dir(&fixture.ws)
+        .args(["page", "--open", "--from-menu-bar"])
+        .env("PATH", path)
+        .env("OPENED", &opened));
+    stdout_of(output, "monolit page --open --from-menu-bar");
+    let recorded = usage_lines(&fixture);
+    let did = &recorded.last().unwrap()["did"];
+    assert_eq!(did["opened from the menu bar"], 1, "{did}");
+}
+
+#[test]
+fn the_page_leaves_what_it_says_beside_it_for_the_menu_bar_item() {
+    let (fixture, backend) = working_on_dev();
+    monolit(&fixture.ws, &["sync"]);
+    let start = 1_800_000_000;
+    monolit_at(&fixture.ws, start, &["page"]);
+    assert_eq!(
+        fixture.read(".monolit/page.json"),
+        "{\n  \"findings\": [],\n  \"folder\": \"ws\",\n  \"orange\": 0,\n  \"red\": 0,\n  \
+         \"summary\": \"all clear\",\n  \"written\": 1800000000\n}\n"
+    );
+
+    // What must be fixed comes before what is worth a look, whichever was found first.
+    monolit(&fixture.ws, &["hold", "frontend"]);
+    commit(&backend, "NEWS.md", "ours\n");
+    fixture.push_upstream("backend", "NEWS.md", "theirs\n");
+    run(Command::new(env!("CARGO_BIN_EXE_monolit"))
+        .current_dir(&fixture.ws)
+        .args(["schedule", "run"])
+        .env("MONOLIT_NOW", (start + 7_200).to_string()));
+    let state: Value = serde_json::from_str(&fixture.read(".monolit/page.json")).unwrap();
+    assert_eq!(state["summary"], "1 to fix now, 1 worth a look");
+    assert_eq!(state["written"], start + 7_200);
+    assert_eq!((&state["red"], &state["orange"]), (&json!(1), &json!(1)));
+    let findings = state["findings"].as_array().unwrap();
+    let levels: Vec<&str> = findings
+        .iter()
+        .map(|finding| finding["level"].as_str().unwrap())
+        .collect();
+    assert_eq!(levels, ["red", "orange"]);
+    let first = findings[0]["text"].as_str().unwrap();
+    assert!(
+        first.starts_with("backend: 1 behind origin/main, its merge refused since"),
+        "{first}"
+    );
+    assert!(!fixture.ws.join(".monolit/page.json.draft").exists());
+}
+
+#[test]
+fn menubar_run_becomes_the_item_and_hands_it_the_state_and_this_monolit() {
+    let fixture = Fixture::synced();
+    // Stands in for `osascript`: it keeps the script it was handed, and lists the rest.
+    let item = fixture.bin.join("item");
+    fs::write(
+        &item,
+        "#!/bin/sh\nhere=$(dirname \"$0\")\nprintf '%s' \"$1\" > \"$here/script\"\nshift\n\
+         printf '%s\\n' \"$@\" > \"$here/handed\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&item, fs::Permissions::from_mode(0o755)).unwrap();
+    let output = run(Command::new(env!("CARGO_BIN_EXE_monolit"))
+        .current_dir(&fixture.ws)
+        .args(["menubar", "run"])
+        .env("MONOLIT_MENUBAR", &item));
+    stdout_of(output, "monolit menubar run");
+    let handed = fixture.bin.join("handed");
+    assert_eq!(
+        fs::read_to_string(&handed).unwrap(),
+        format!(
+            "{}\n{}\nws\n",
+            fixture.ws.join(".monolit/page.json").display(),
+            env!("CARGO_BIN_EXE_monolit")
+        )
+    );
+    let script = fs::read_to_string(fixture.bin.join("script")).unwrap();
+    assert!(script.starts_with("// The menu bar item"), "{script}");
+
+    // With nothing named to run, as in every other test, it starts nothing.
+    fs::remove_file(&handed).unwrap();
+    stdout_of(
+        monolit_output(&fixture.ws, &["menubar", "run"]),
+        "monolit menubar run",
+    );
+    assert!(!handed.exists());
 }
 
 #[test]
@@ -5715,7 +5809,7 @@ Counts only. No repo's name, branch, path or typed word is in this report; repos
 | `snapshot` | 1 | - | - | - | - | 0 | 0 |
 | `sync` | 1 | - | - | - | - | 0 | 0 |
 
-Never run: help, init, add, status, next, page, guard, snapshot list, snapshot show, snapshot restore, mode, unit start, unit done, unit list, unit log, schedule install, schedule remove, schedule status, hook install, hook remove, map, adrs, feature start, feature pr, feature status, feature finish, slice new, deps, link, unlink, test, check, hold, release, timings, artifact check, artifact update, usage.
+Never run: help, init, add, status, next, page, menubar install, menubar remove, menubar status, guard, snapshot list, snapshot show, snapshot restore, mode, unit start, unit done, unit list, unit log, schedule install, schedule remove, schedule status, hook install, hook remove, map, adrs, feature start, feature pr, feature status, feature finish, slice new, deps, link, unlink, test, check, hold, release, timings, artifact check, artifact update, usage.
 
 ## What the runs did
 

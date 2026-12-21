@@ -60,7 +60,7 @@ Starting from nothing instead: `monolit init`, `monolit add <git-url>` for each 
 
 | When | Reach for |
 |---|---|
-| Setting up | `init` · `add` · `hook install` · `schedule install` |
+| Setting up | `init` · `add` · `hook install` · `schedule install` · `menubar install` |
 | Every day | `sync` · `next` · `status` · `page` |
 | Finding your way | `deps` · `adrs` · `map` |
 | Proving a change | `test` · `check` · `timings` · `hold` · `release` |

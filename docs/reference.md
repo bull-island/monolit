@@ -56,6 +56,7 @@ ripgrep-based tools (Claude Code's Grep included) still search them.
 | `next` | What needs attention now, most urgent first, each with its command. Nothing when all is well. |
 | `status [--verbose]` | Each repo's branch, distance from upstream and what needs attention. No fetch. |
 | `page [--open]` | The same for a person: one HTML page, `.monolit/page.html`, that the timer rewrites after each sync. |
+| `menubar install` / `remove` / `status` | On macOS, a dot in the menu bar beside the workspace's name, grey, orange or red as the page is. Clicking it lists the findings and opens the page. |
 | `snapshot` | Save every repo's uncommitted and untracked work under `.monolit/snapshots/`. |
 | `snapshot list [repo]` / `show <repo> <id>` / `restore <repo> <id>` | List snapshots, print one's patch, or put one back into a clean checkout. |
 | `mode [prototype\|production]` | Show the workspace's mode, or switch it. |
@@ -277,6 +278,35 @@ page --open`.
   [page]
   notify = false
   ```
+
+**A dot in the menu bar.** The page is there when a person goes looking, and
+the notification when something has just changed. `monolit menubar install`,
+on macOS, adds what is in sight the rest of the time: a dot beside the
+workspace folder's name.
+
+- Grey is all clear, orange something worth a look, red something to fix now:
+  the page's banner. The dot is hollow once the page has gone two hours
+  unwritten, since what it says may no longer be so.
+- Clicking it lists the findings, the red ones first and eight at most, and
+  "Open the page". That entry and each finding run `monolit page --open`: the
+  page is written again, then opened. Before any page has been written the
+  one entry is "Write the page and open it".
+- It is a script run by `osascript`, which ships with macOS, so nothing else
+  is installed. A launchd agent starts it at login, and again if it dies:
+  each minute for as long as it cannot start, saying why in
+  `.monolit/menubar.log`.
+- It reads `.monolit/page.json`, which `monolit page` and the timer write
+  beside the page, four times a minute. It runs no git and no monolit until
+  the page is asked for.
+- There is one item for each workspace it is installed in. `monolit menubar
+  status` says whether it is running and what it shows; `monolit menubar
+  remove` takes it away. After monolit is updated, `monolit menubar install`
+  again starts the new script.
+- A page opened from it is noted in the usage record (`opened from the menu
+  bar`), so the weekly report says how often the dot led to the page.
+- `MONOLIT_MENUBAR`, in the agent's environment, names a program to run in
+  place of `osascript`, with the script, the state file, the monolit to run
+  and the folder's name as arguments. Empty starts nothing.
 
 **Each command says what comes next.** Guidance an agent has to remember goes
 unused; a hint in the output of the command it just ran gets read. So:

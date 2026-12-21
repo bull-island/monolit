@@ -52,6 +52,7 @@ If `cargo` is not found, run `source "$HOME/.cargo/env"` first.
 - `src/status.rs`, `src/next.rs` `status` and `next`: what each clone needs attention for, and what to do about it
 - `src/page.rs` `page`: the same as one HTML file for a person, which the timer rewrites
 - `src/notify.rs` the desktop notification the timer posts for what is new on the page
+- `src/menubar.rs`, `src/menubar.js` `menubar ...`: the page's colour as a dot in the macOS menu bar; the script `osascript` runs for it
 - `src/mode.rs` `mode`: prototype and production, and the hook that refuses new branches in prototype
 - `src/hold.rs` `hold` and `release`: keeping the checks off a repo while its files are being changed
 - `src/quiet.rs` whether an automatic sync may move checkouts
@@ -96,9 +97,14 @@ If `cargo` is not found, run `source "$HOME/.cargo/env"` first.
 - Snapshots, units and checks must not write into a clone, its `.git` included:
   no stash, ref or object. Read with git, store under `.monolit/`.
 - Tests that depend on the time set `MONOLIT_NOW` (seconds since 1970).
-- No test may put a notification on the developer's screen. The tests' `run`
-  sets `MONOLIT_NOTIFIER` to nothing; a new way of running the binary in a
-  test must do the same.
+- No test may put a notification or a menu bar item on the developer's
+  screen. The tests' `run` sets `MONOLIT_NOTIFIER` and `MONOLIT_MENUBAR` to
+  nothing; a new way of running the binary in a test must do the same. No test
+  runs `schedule install` or `menubar install`: they load a launchd job for
+  real.
+- `src/menubar.js` runs under `osascript`, which no test starts. After
+  changing it, run `monolit menubar install` in a workspace and look at the
+  item and its menu.
 - The usage record and the report are meant to leave the machine, so they hold
   no value read at run time: no repo's name, branch, path or typed word.
   `usage::did` takes a `&'static str` for that reason; do not format one. A

@@ -13,6 +13,7 @@ use std::path::Path;
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
+use serde_json::json;
 
 use crate::manifest::{SLICES, Workspace};
 use crate::next::{self, Item, Level};
@@ -25,6 +26,9 @@ use crate::sync;
 use crate::usage;
 
 pub const PAGE: &str = ".monolit/page.html";
+/// What the page says, for the menu bar item to read: when it was written, the counts, and each
+/// finding with its level. JSON, written whole so a reader never sees half of it.
+pub const STATE: &str = ".monolit/page.json";
 
 /// What the page said when it was written.
 pub struct Written {
@@ -32,10 +36,12 @@ pub struct Written {
     pub orange: usize,
     /// The findings a person would want to hear of: what each is, and its line.
     lasting: Vec<(String, String)>,
+    /// Every finding, the red ones first: its level and its line.
+    findings: Vec<(&'static str, String)>,
 }
 
 impl Written {
-    fn summary(&self) -> String {
+    pub fn summary(&self) -> String {
         match (self.red, self.orange) {
             (0, 0) => "all clear".to_string(),
             (0, orange) => format!("{orange} worth a look"),
@@ -51,6 +57,14 @@ impl Written {
             _ => "red",
         }
     }
+}
+
+/// The workspace's name to a person: the folder it is in.
+pub fn folder(ws: &Workspace) -> String {
+    ws.root
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// Text from a repo, a branch name or git's own words, made safe to put in the page.
@@ -277,6 +291,8 @@ fn render(ws: &Workspace) -> Result<(String, Written)> {
     let repos = status::inspect(ws)?;
     let items = next::items(ws)?;
     let last = sync::last(ws);
+    let mut findings: Vec<&Item> = items.iter().collect();
+    findings.sort_by_key(|item| std::cmp::Reverse(item.level));
     let written = Written {
         red: items.iter().filter(|item| item.level == Level::Red).count(),
         orange: items
@@ -288,6 +304,10 @@ fn render(ws: &Workspace) -> Result<(String, Written)> {
             .filter(|item| !item.passing)
             .map(|item| (key(item), item.text.clone()))
             .collect(),
+        findings: findings
+            .iter()
+            .map(|item| (level_class(Some(item.level)).0, item.text.clone()))
+            .collect(),
     };
     let headline = match (written.red, written.orange) {
         (0, 0) => "All clear".to_string(),
@@ -295,11 +315,7 @@ fn render(ws: &Workspace) -> Result<(String, Written)> {
         (red, 0) => format!("{red} to fix now"),
         (red, orange) => format!("{red} to fix now, {orange} worth a look"),
     };
-    let folder = ws
-        .root
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let folder = folder(ws);
     let now = snapshot::now();
 
     let mut body = String::new();
@@ -360,7 +376,42 @@ pub fn write(ws: &Workspace) -> Result<Written> {
     let path = ws.root.join(PAGE);
     fs::create_dir_all(ws.root.join(".monolit"))?;
     fs::write(&path, page).with_context(|| format!("cannot write {}", path.display()))?;
+    write_state(ws, &written)?;
     Ok(written)
+}
+
+fn write_state(ws: &Workspace, written: &Written) -> Result<()> {
+    let findings: Vec<_> = written
+        .findings
+        .iter()
+        .map(|(level, text)| json!({ "level": level, "text": text }))
+        .collect();
+    let state = json!({
+        "folder": folder(ws),
+        "written": snapshot::now(),
+        "red": written.red,
+        "orange": written.orange,
+        "summary": written.summary(),
+        "findings": findings,
+    });
+    let path = ws.root.join(STATE);
+    // Renamed into place: the menu bar item reads this at moments of its own choosing. The
+    // draft is this run's own, as the timer and a click on the item can both be writing.
+    let draft = path.with_extension(format!("json.{}.draft", std::process::id()));
+    fs::write(&draft, serde_json::to_string_pretty(&state)? + "\n")
+        .and_then(|()| fs::rename(&draft, &path))
+        .with_context(|| format!("cannot write {}", path.display()))
+}
+
+/// What the state last written says, and when: what the menu bar item is showing.
+pub fn state_summary(ws: &Workspace) -> Option<String> {
+    let text = fs::read_to_string(ws.root.join(STATE)).ok()?;
+    let state: serde_json::Value = serde_json::from_str(&text).ok()?;
+    Some(format!(
+        "{}, written {} UTC",
+        state["summary"].as_str()?,
+        snapshot::readable(state["written"].as_u64()?)
+    ))
 }
 
 /// What a finding is, apart from its wording, which holds ages and counts that change by the
@@ -411,11 +462,7 @@ fn notify_of_new(ws: &Workspace, written: &Written) {
     if !ws.manifest.page.notify {
         return;
     }
-    let folder = ws
-        .root
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let folder = folder(ws);
     let more = match new.len() - 1 {
         0 => String::new(),
         more => format!(" And {more} more."),
@@ -444,7 +491,10 @@ fn open_in_browser(path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn page(ws: &Workspace, open: bool) -> Result<()> {
+pub fn page(ws: &Workspace, open: bool, from_menu_bar: bool) -> Result<()> {
+    if from_menu_bar {
+        usage::did("opened from the menu bar");
+    }
     let written = write(ws)?;
     println!("page: {PAGE}: {}", written.summary());
     if open {
@@ -574,11 +624,11 @@ mod tests {
     #[test]
     fn the_summary_says_the_worst_first() {
         let said = |red, orange| {
-            let lasting = Vec::new();
             Written {
                 red,
                 orange,
-                lasting,
+                lasting: Vec::new(),
+                findings: Vec::new(),
             }
             .summary()
         };
