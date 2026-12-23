@@ -516,6 +516,9 @@ fn run(command: Command) -> Result<ExitCode> {
                 automatic: false,
             };
             let code = run_sync(&ws, moves, no_map, &repos, None)?;
+            if let Err(error) = page::after_sync(&ws) {
+                println!("page: FAILED: {error:#}");
+            }
             if commit {
                 sync::commit_generated(&ws)?;
             }

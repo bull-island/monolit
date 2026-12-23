@@ -55,7 +55,7 @@ ripgrep-based tools (Claude Code's Grep included) still search them.
 | `sync [repo...] [--rebase] [--no-map] [--commit]` | Clone or fetch every repo, or only those named, fast-forward what is safe, write the lock, refresh the map. |
 | `next` | What needs attention now, most urgent first, each with its command. Nothing when all is well. |
 | `status [--verbose]` | Each repo's branch, distance from upstream and what needs attention. No fetch. |
-| `page [--open]` | The same for a person: one HTML page, `.monolit/page.html`, that the timer rewrites after each sync. |
+| `page [--open]` | The same for a person: one HTML page, `.monolit/page.html`, rewritten after each sync. |
 | `menubar install` / `remove` / `status` | On macOS, a dot in the menu bar beside the workspace's name, grey, orange or red as the page is. Clicking it lists the findings and opens the page. |
 | `snapshot` | Save every repo's uncommitted and untracked work under `.monolit/snapshots/`. |
 | `snapshot list [repo]` / `show <repo> <id>` / `restore <repo> <id>` | List snapshots, print one's patch, or put one back into a clean checkout. |
@@ -280,7 +280,10 @@ findings where a person will see them: one self-contained HTML file,
 - **About the workspace** at the foot: when the last sync ran and what held
   it, the last seven days in six numbers, and links to the logs.
 - **The timer rewrites it** after every sync, so with `monolit schedule
-  install` it is never older than the interval. An open tab reloads itself
+  install` it is never older than the interval. A `monolit sync` run by hand,
+  of one repo or all, rewrites it too once there is one, so what the sync
+  settled is off the page and the menu bar dot at once. That posts no
+  notification. An open tab reloads itself
   each minute. A page that nothing has rewritten for two hours says so at the
   top: a status page that has quietly stopped is worse than none.
 - **It stays on the machine.** It names branches and paths, and lives under
@@ -328,8 +331,8 @@ workspace folder's name.
   is installed. A launchd agent starts it at login, and again if it dies:
   each minute for as long as it cannot start, saying why in
   `.monolit/menubar.log`.
-- It reads `.monolit/page.json`, which `monolit page` and the timer write
-  beside the page, four times a minute. It runs no git and no monolit until
+- It reads `.monolit/page.json`, which is written each time the page is,
+  beside it, four times a minute. It runs no git and no monolit until
   the page is asked for.
 - There is one item for each workspace it is installed in. `monolit menubar
   status` says whether it is running and what it shows; `monolit menubar

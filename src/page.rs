@@ -2,7 +2,7 @@
 //!
 //! `next` tells an agent what needs doing as its session starts. Nothing told the person, who then
 //! found out days later that a branch had gone without its default branch. The page is the same
-//! findings, each beside the clone it is about, in a file the timer rewrites after every sync.
+//! findings, each beside the clone it is about, in a file every sync rewrites.
 //!
 //! It lives under `.monolit/`, which the top-level repo ignores: it names branches and paths, and
 //! is for this machine only.
@@ -436,7 +436,7 @@ fn render(ws: &Workspace) -> Result<(String, Written)> {
     Ok((page, written))
 }
 
-/// Write the page. The timer does after every sync, so what it shows is never older than that.
+/// Write the page.
 pub fn write(ws: &Workspace) -> Result<Written> {
     let (page, written) = render(ws)?;
     let path = ws.root.join(PAGE);
@@ -505,6 +505,19 @@ pub fn timed(ws: &Workspace) -> Result<()> {
     });
     println!("page: {PAGE}: {}", written.summary());
     notify_of_new(ws, &written);
+    Ok(())
+}
+
+/// What a sync run by hand does: the page again, where the workspace has one, so it and the menu
+/// bar item do not go on showing what the sync has just settled. It notifies of nothing and leaves
+/// `SEEN` alone: whoever ran the sync has read its output, and what is new is the timer's to tell.
+pub fn after_sync(ws: &Workspace) -> Result<()> {
+    if !ws.root.join(PAGE).exists() {
+        return Ok(());
+    }
+    let written = write(ws)?;
+    usage::did("page rewritten after a sync by hand");
+    println!("page: {PAGE}: {}", written.summary());
     Ok(())
 }
 

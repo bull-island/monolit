@@ -2511,6 +2511,52 @@ fn the_timer_rewrites_the_page_and_a_failed_sync_turns_it_red() {
 }
 
 #[test]
+fn a_sync_by_hand_rewrites_the_page_where_there_is_one() {
+    let fixture = Fixture::synced();
+    let start = 1_800_000_000;
+    // No page has been asked for, so a sync makes none.
+    let ran = monolit_at(&fixture.ws, start, &["sync"]);
+    assert!(!ran.contains("page:"), "{ran}");
+    assert!(!fixture.ws.join(".monolit/page.html").exists());
+
+    let upstream = fixture.upstream.join("frontend.git");
+    let moved = fixture.upstream.join("moved.git");
+    fs::rename(&upstream, &moved).unwrap();
+    monolit_as(&fixture.ws, start + 60, &[], &["schedule", "run"]);
+    let state = || -> Value { serde_json::from_str(&fixture.read(".monolit/page.json")).unwrap() };
+    assert_eq!(state()["red"], 1);
+    let seen = fixture.read(".monolit/page-findings");
+    fs::rename(&moved, &upstream).unwrap();
+
+    // Settling the one repo clears the page, with no timed run between.
+    let ran = monolit_at(&fixture.ws, start + 120, &["sync", "frontend"]);
+    assert!(
+        ran.ends_with("page: .monolit/page.html: all clear\n"),
+        "{ran}"
+    );
+    assert_eq!(
+        (&state()["red"], &state()["written"]),
+        (&json!(0), &json!(start + 120))
+    );
+    assert!(
+        fixture
+            .read(".monolit/page.html")
+            .contains("<h1>All clear</h1>")
+    );
+    let recorded = usage_lines(&fixture);
+    let did = &recorded.last().unwrap()["did"];
+    assert_eq!(did["page rewritten after a sync by hand"], 1, "{did}");
+    // What has been told is the timer's to keep.
+    assert_eq!(fixture.read(".monolit/page-findings"), seen);
+
+    // A sync that fails turns it red as readily.
+    fs::rename(&upstream, &moved).unwrap();
+    let failed = monolit_as(&fixture.ws, start + 180, &[], &["sync", "frontend"]);
+    assert!(!failed.status.success());
+    assert_eq!(state()["red"], 1);
+}
+
+#[test]
 fn the_timer_notifies_once_of_what_is_new_on_the_page_and_not_of_what_passes() {
     let (fixture, backend) = working_on_dev();
     monolit(&fixture.ws, &["sync"]);

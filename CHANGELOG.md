@@ -52,6 +52,20 @@ A session doing this keeps to three rules:
   is reported through it either: what a session finds stays in the session, or
   goes where the owner says.
 
+## 2026-12-23: a sync run by hand brings the page up to date
+
+### Changed
+
+- **`monolit sync`, of one repo or all, now rewrites the page** where the
+  workspace has one, and ends with a line saying how it stands. Before, only
+  the timer, `monolit page` and `monolit menubar install` wrote it, so the
+  page and the menu bar dot stayed red after a sync had settled what they were
+  red for. It posts no notification.
+
+### After updating
+
+- Nothing has to be done.
+
 ## 2026-12-21, evening: worktrees are measured against what they are built on
 
 ### Added
