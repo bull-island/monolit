@@ -172,7 +172,8 @@ cleanly? `git merge-tree` answers without touching the worktree or its index.
   is to be replayed onto it. A worktree that is only behind the default
   branch is not one: the page gives the count and asks nothing.
 - What was found is kept in `.monolit/worktrees.json` until the repo's next
-  sync. A repo that could not be fetched keeps what was found before.
+  sync. A repo that could not be fetched keeps what was found before. A
+  worktree removed since is left out of `next` and the page at once.
 - `MONOLIT_GH`, set to nothing in the environment of a sync, stops it asking
   `gh`, and every base is then guessed.
 

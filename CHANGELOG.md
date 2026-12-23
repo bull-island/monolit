@@ -52,6 +52,18 @@ A session doing this keeps to three rules:
   is reported through it either: what a session finds stays in the session, or
   goes where the owner says.
 
+## 2026-12-23, later: a removed worktree is no longer reported
+
+### Fixed
+
+- **`next` and the page leave out a worktree that has been removed** since the
+  last sync. Before, both went on asking for its conflict to be settled until
+  the repo was synced again.
+
+### After updating
+
+- Nothing has to be done beyond installing it.
+
 ## 2026-12-23: a sync run by hand brings the page up to date
 
 ### Changed

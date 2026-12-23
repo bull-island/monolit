@@ -2856,6 +2856,18 @@ fn sync_measures_each_worktree_against_the_branch_it_is_built_on_and_moves_none(
     // A sync of another repo keeps what was found here.
     monolit(&fixture.ws, &["sync", "frontend"]);
     assert_eq!(found()["backend"].as_array().unwrap().len(), 2);
+
+    // A worktree removed since the sync is not reported, with no sync in between.
+    git(
+        &fixture.ws.join("backend"),
+        &["worktree", "remove", one.to_str().unwrap()],
+    );
+    let next = monolit(&fixture.ws, &["next"]);
+    assert!(!next.contains("the worktree on pr-1"), "{next}");
+    monolit(&fixture.ws, &["page"]);
+    let page = fixture.read(".monolit/page.html");
+    assert!(!page.contains("<code>pr-1</code> 1 behind"), "{page}");
+    assert!(page.contains("<code>pr-2</code>"), "{page}");
 }
 
 #[test]

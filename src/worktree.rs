@@ -58,12 +58,17 @@ pub struct Checked {
 
 type Record = BTreeMap<String, Vec<Checked>>;
 
-/// Each repo's worktrees as the last sync left them, the bottom of each stack first.
+/// Each repo's worktrees as the last sync left them, the bottom of each stack first. One removed
+/// since is left out: there is nothing left there to settle.
 pub fn last(ws: &Workspace) -> Record {
-    fs::read_to_string(ws.root.join(FILE))
+    let mut record: Record = fs::read_to_string(ws.root.join(FILE))
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    for worktrees in record.values_mut() {
+        worktrees.retain(|found| Path::new(&found.path).join(".git").exists());
+    }
+    record
 }
 
 /// Keep what a sync found for the repos it synced. The others keep what was found before.
