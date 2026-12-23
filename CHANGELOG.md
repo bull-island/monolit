@@ -52,6 +52,19 @@ A session doing this keeps to three rules:
   is reported through it either: what a session finds stays in the session, or
   goes where the owner says.
 
+## 2026-12-23, later still: a sync from the menu bar
+
+### Added
+
+- **"Sync and refresh" in the menu bar item's menu** fetches every repo and
+  writes the page again. It moves no checkout while an agent is at work, as
+  the timer does not.
+
+### After updating
+
+- Where the menu bar item is installed, run `monolit menubar install` again in
+  the workspace, which starts the new script.
+
 ## 2026-12-23, later: a removed worktree is no longer reported
 
 ### Fixed

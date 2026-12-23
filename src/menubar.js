@@ -74,25 +74,58 @@ function run(argv) {
   const menu = $.NSMenu.alloc.init;
   item.menu = menu;
 
+  // The sync last asked for here, kept so the menu can say it is running and how it ended.
+  let syncing = null;
+
+  function launched(words) {
+    const task = $.NSTask.alloc.init;
+    task.launchPath = monolit;
+    task.arguments = $(words);
+    try {
+      task.launch;
+      return task;
+    } catch (error) {
+      console.log('cannot run ' + monolit + ': ' + error);
+      return null;
+    }
+  }
+
   function said(words) {
     // With no action a line is greyed and cannot be chosen.
     menu.addItem($.NSMenuItem.alloc.initWithTitleActionKeyEquivalent(words, null, ''));
   }
 
-  function opens(words, handler) {
-    const entry = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent(words, 'open:', '');
+  function chosen(words, action, handler) {
+    const entry = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent(words, action, '');
     entry.target = handler;
     menu.addItem(entry);
     return entry;
   }
 
+  function opens(words, handler) {
+    return chosen(words, 'open:', handler);
+  }
+
+  function syncs(running, handler) {
+    if (running) {
+      said('Syncing…');
+      return;
+    }
+    if (syncing !== null && syncing.terminationStatus !== 0) {
+      said('The last sync from here failed: the page or .monolit/menubar.log says why');
+    }
+    chosen('Sync and refresh', 'syncNow:', handler);
+  }
+
   function show(handler) {
     const state = read(statePath);
+    const running = syncing !== null && syncing.isRunning;
+    const title = running ? folder + ' …' : folder;
     const barFont = $.NSFont.menuBarFontOfSize(0);
     const menuFont = $.NSFont.menuFontOfSize(0);
     menu.removeAllItems;
     if (state === null) {
-      item.button.attributedTitle = dotted('○', 'none', folder, barFont);
+      item.button.attributedTitle = dotted('○', 'none', title, barFont);
       item.button.toolTip = folder + ': monolit has written no page yet';
       said(folder + ': no page written yet');
       menu.addItem($.NSMenuItem.separatorItem);
@@ -102,7 +135,7 @@ function run(argv) {
       const stale = age > STALE_SECONDS;
       const level = state.red > 0 ? 'red' : state.orange > 0 ? 'orange' : 'none';
       // Hollow once the page is old: what it says may no longer be so, in either direction.
-      item.button.attributedTitle = dotted(stale ? '○' : '●', level, folder, barFont);
+      item.button.attributedTitle = dotted(stale ? '○' : '●', level, title, barFont);
       item.button.toolTip = folder + ': ' + state.summary + ', as of ' + ago(age);
       said(folder + ': ' + state.summary);
       said(
@@ -123,6 +156,7 @@ function run(argv) {
       }
       menu.addItem($.NSMenuItem.separatorItem);
       opens('Open the page', handler);
+      syncs(running, handler);
     }
     menu.addItem($.NSMenuItem.separatorItem);
     said('monolit menubar remove takes this away');
@@ -135,14 +169,15 @@ function run(argv) {
         types: ['void', ['id']],
         implementation: function (sender) {
           // It writes the page again before opening it, so a stale one is made current.
-          const task = $.NSTask.alloc.init;
-          task.launchPath = monolit;
-          task.arguments = $(['page', '--open', '--from-menu-bar']);
-          try {
-            task.launch;
-          } catch (error) {
-            console.log('cannot run ' + monolit + ': ' + error);
-          }
+          launched(['page', '--open', '--from-menu-bar']);
+        },
+      },
+      'syncNow:': {
+        types: ['void', ['id']],
+        implementation: function (sender) {
+          // It fetches, then writes the page again, which an open tab reloads within a minute.
+          syncing = launched(['sync', '--from-menu-bar']);
+          show(handler);
         },
       },
       'tick:': {

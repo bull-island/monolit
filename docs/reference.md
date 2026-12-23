@@ -328,19 +328,24 @@ workspace folder's name.
   "Open the page". That entry and each finding run `monolit page --open`: the
   page is written again, then opened. Before any page has been written the
   one entry is "Write the page and open it".
+- "Sync and refresh" fetches every repo and writes the page again, which an
+  open tab shows within a minute. Checkouts move only when the timer would
+  move them: not while an agent is at work. While it runs the name in the
+  menu bar ends in "…"; one that failed is said in the menu.
 - It is a script run by `osascript`, which ships with macOS, so nothing else
   is installed. A launchd agent starts it at login, and again if it dies:
   each minute for as long as it cannot start, saying why in
   `.monolit/menubar.log`.
 - It reads `.monolit/page.json`, which is written each time the page is,
   beside it, four times a minute. It runs no git and no monolit until
-  the page is asked for.
+  the page or a sync is asked for.
 - There is one item for each workspace it is installed in. `monolit menubar
   status` says whether it is running and what it shows; `monolit menubar
   remove` takes it away. After monolit is updated, `monolit menubar install`
   again starts the new script.
 - A page opened from it is noted in the usage record (`opened from the menu
-  bar`), so the weekly report says how often the dot led to the page.
+  bar`), and so is a sync (`synced from the menu bar`), so the weekly report
+  says how often the dot led to either.
 - `MONOLIT_MENUBAR`, in the agent's environment, names a program to run in
   place of `osascript`, with the script, the state file, the monolit to run
   and the folder's name as arguments. Empty starts nothing.

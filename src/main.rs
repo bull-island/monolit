@@ -115,6 +115,9 @@ enum Command {
         /// Commit monolit.lock and the generated map files in the top-level repo
         #[arg(long)]
         commit: bool,
+        /// What the menu bar item adds: checkouts stay where they are while an agent is at work
+        #[arg(long, hide = true)]
+        from_menu_bar: bool,
     },
     /// Show each repo's branch, distance from upstream and what needs attention, without fetching
     Status {
@@ -505,17 +508,28 @@ fn run(command: Command) -> Result<ExitCode> {
             rebase,
             no_map,
             commit,
+            from_menu_bar,
         } => {
             let ws = Workspace::discover()?;
             if commit {
                 sync::require_repo(&ws)?;
             }
+            // Whoever clicks wants the page current, and cannot see from there what an agent is
+            // in the middle of, so checkouts move only when the timer would move them.
+            let mut held = None;
+            if from_menu_bar {
+                usage::did("synced from the menu bar");
+                held = quiet::reason_to_wait(&ws).map(|(_, reason)| reason);
+                if let Some(reason) = &held {
+                    println!("checkouts not moved: {reason}");
+                }
+            }
             let moves = sync::Moves {
                 rebase,
-                still: false,
-                automatic: false,
+                still: held.is_some(),
+                automatic: from_menu_bar,
             };
-            let code = run_sync(&ws, moves, no_map, &repos, None)?;
+            let code = run_sync(&ws, moves, no_map, &repos, held.as_deref())?;
             if let Err(error) = page::after_sync(&ws) {
                 println!("page: FAILED: {error:#}");
             }

@@ -2909,6 +2909,33 @@ fn menubar_run_becomes_the_item_and_hands_it_the_state_and_this_monolit() {
 }
 
 #[test]
+fn a_sync_from_the_menu_bar_writes_the_page_and_moves_nothing_under_an_agent() {
+    let fixture = Fixture::synced();
+    let start = 1_800_000_000;
+    monolit_at(&fixture.ws, start, &["page"]);
+    fixture.push_upstream("backend", "NEWS.md", "theirs\n");
+    let tip = || git(&fixture.ws.join("backend"), &["rev-parse", "HEAD"]);
+    let before = tip();
+
+    // An agent used a tool a minute ago: everything is fetched and the checkout stays.
+    fs::write(fixture.ws.join(".monolit/activity"), start.to_string()).unwrap();
+    let output = monolit_at(&fixture.ws, start + 60, &["sync", "--from-menu-bar"]);
+    assert!(
+        output.starts_with("checkouts not moved: an agent used a tool "),
+        "{output}"
+    );
+    assert!(output.contains("\npage: .monolit/page.html: "), "{output}");
+    assert_eq!(tip(), before);
+    let recorded = usage_lines(&fixture);
+    let did = &recorded.last().unwrap()["did"];
+    assert_eq!(did["synced from the menu bar"], 1, "{did}");
+
+    // With nobody at work it moves, as the timer's would.
+    monolit_at(&fixture.ws, start + 7_200, &["sync", "--from-menu-bar"]);
+    assert_ne!(tip(), before);
+}
+
+#[test]
 fn a_manifest_monolit_cannot_edit_is_left_as_it_was_and_no_slice_is_half_made() {
     let fixture = Fixture::synced();
     // A header with a comment is found; the section is not written twice.

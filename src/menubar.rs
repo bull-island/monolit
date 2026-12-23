@@ -221,6 +221,7 @@ mod tests {
     #[test]
     fn the_script_reads_the_state_and_asks_monolit_for_the_page() {
         assert!(SCRIPT.contains("['page', '--open', '--from-menu-bar']"));
+        assert!(SCRIPT.contains("['sync', '--from-menu-bar']"));
         assert!(SCRIPT.contains("const STALE_SECONDS = 2 * 3600;"));
     }
 }
